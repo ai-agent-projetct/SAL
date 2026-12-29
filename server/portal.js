@@ -2,7 +2,7 @@
 import express from 'express'
 import { Binary, ObjectId } from 'mongodb'
 import { col, db } from './db.js'
-import { Fail, chat, create, get, now, num, round, today, update } from './core.js'
+import { Fail, chat, create, get, now, num, round, setting, today, update } from './core.js'
 import { runAction } from './actions.js'
 import { exposure } from './features.js'
 import { canPay, confirmPayment, payDummy, startPayment } from './pay.js'
@@ -41,6 +41,7 @@ cust.post('/quote/:id/accept', async (req, res) => { const q = await quote(req),
 cust.post('/quote/:id/reject', async (req, res) => { const q = await quote(req); if (!['Sent'].includes(q.state)) throw new Fail(`Not possible while the status is ${q.state}`, 409); const reason = String(req.body?.reason || '').trim().slice(0, 500); if (!reason) throw new Fail('Tell us why, so we can improve the offer'); await update('quote', q._id, { state: 'Rejected', rejectReason: reason }, req.who, { internal: true, note: `Rejected by the customer: ${reason}` }); res.json({ message: 'Thank you. Your contact will read this.' }) })
 cust.get('/ports', async (_req, res) => res.json((await list('port', {}, 1000)).map(p => ({ id: p._id, name: p.display || p.name, air: !!p.isAir })).sort((a, b) => a.name.localeCompare(b.name))))
 cust.post('/enquiry', async (req, res) => {
+  if (await setting('portalEnquiry') === 'No') throw new Fail('Enquiries are switched off. Please contact us.', 403)
   const b = req.body || {}, o = req.org, port = id => (id ? { id: +id } : null); if (!b.originPort || !b.destinationPort || !String(b.cargoDescription || '').trim()) throw new Fail('Choose both ports and describe the cargo'); if (b.shipDate && b.shipDate < today()) throw new Fail('Choose a shipping date from today on')
   const d = await create('opportunity', { customer: { id: o._id }, customerAddress: o.address, email: req.user.email, contactPerson: req.user.name, salesAgent: o.salesAgent, transportMode: b.transportMode || 'SEA', shipmentType: b.shipmentType || 'EXP', originPort: port(b.originPort), destinationPort: port(b.destinationPort), shipDate: b.shipDate || null, cargoDescription: String(b.cargoDescription).slice(0, 2000), date: today() }, req.who, { internal: true })
   await chat('opportunity', d._id, req.who, 'log', 'Enquiry from the customer portal'); res.json({ message: `Enquiry ${d.ref} sent. We will answer with a quote.` })
@@ -51,12 +52,12 @@ cust.get('/job/:k/:id', async (req, res) => {
   res.json({ ...jobRow(k, d), ...take(d, 'hblNo', 'hawbNo', 'lrNo', 'vessel', 'voyageNo', 'flightNo', 'shippingLine', 'airline', 'incoterm', 'shipper', 'consignee', 'deliveryAddress'), containers: (d.containers || []).map(c => take(c, 'number', 'type', 'sealNumber', 'weight')), packages: (d.packages || []).map(c => take(c, 'type', 'count', 'weight', 'volume')), milestones: (d.milestones || []).filter(m => m.public).map(m => take(m, 'event', 'place', 'edt', 'adt')).sort((a, b) => String(a.adt || a.edt || '9').slice(0, 10).localeCompare(String(b.adt || b.edt || '9').slice(0, 10))), files, messages })
 })
 cust.post('/job/:k/:id/message', async (req, res) => { const d = await job(req), text = String(req.body?.text || '').trim().slice(0, 5000); if (!text) throw new Fail('Write something first'); await chat(req.params.k, d._id, req.who, 'portal', text); res.json({ message: 'Sent' }) })
-cust.post('/job/:k/:id/file', raw, async (req, res) => { const d = await job(req); await store(req, req.params.k, d._id); res.json({ message: 'Uploaded' }) })
+cust.post('/job/:k/:id/file', raw, async (req, res) => { if (await setting('portalUpload') === 'No') throw new Fail('Uploading is switched off. Please send the document by email.', 403); const d = await job(req); await store(req, req.params.k, d._id); res.json({ message: 'Uploaded' }) })
 const invoice = async req => { const d = await mine(req, 'proforma', req.params.id, 'customer'); if (!d.booked) throw new Fail('This record does not exist or was deleted', 404); return d }
 cust.post('/invoice/:id/pay', async (req, res) => res.json(await startPayment(await invoice(req), req.user.email, process.env.PUBLIC_URL?.replace(/\/+$/, '') || `${req.protocol}://${req.get('host')}`)))
 cust.post('/invoice/:id/dummy', async (req, res) => res.json(await payDummy(await invoice(req), req.body)))
 cust.post('/invoice/:id/paid', async (req, res) => { const d = await invoice(req); res.json({ message: await confirmPayment(d._id) ? 'Payment received. Thank you.' : 'We have not received the payment yet. This page will show it as soon as it arrives.' }) })
-cust.get('/invoice/:id', async (req, res) => { const d = await invoice(req), c = d.company && await get('company', d.company.id); res.json({ ...invRow(d), payOnline: await canPay(d), customer: d.customer.name, address: d.customerAddress, seller: c && take(c, 'name', 'address', 'email', 'vat'), lines: (d.lines || []).map(l => ({ ...take(l, 'qty', 'price', 'subtotal', 'ppcc'), name: l.description || l.charge?.name })), payments: (d.payments || []).map(p => take(p, 'date', 'amount', 'reference')) }) })
+cust.get('/invoice/:id', async (req, res) => { const d = await invoice(req), c = d.company && await get('company', d.company.id); res.json({ ...invRow(d), payOnline: await canPay(d), reserved: num(d.authorised) || 0, note: await setting('invoiceNote'), customer: d.customer.name, address: d.customerAddress, seller: c && take(c, 'name', 'address', 'email', 'vat'), lines: (d.lines || []).map(l => ({ ...take(l, 'qty', 'price', 'subtotal', 'ppcc'), name: l.description || l.charge?.name })), payments: (d.payments || []).map(p => take(p, 'date', 'amount', 'reference')) }) })
 
 // ---------- vendors ----------
 const vend = express.Router(); portal.use('/vendor', only('Vendor'), vend)

@@ -38,11 +38,19 @@ export const store = { get: (k, d) => { try { return JSON.parse(localStorage.get
 // The year chosen at sign-in: { id, name, from, to }.
 export const chosenYear = () => store.get('year', null)
 
+// ---------- screen language ----------
+// The words come from the language record; a text without a translation stays English.
+let words = {}
+export function setLanguage(l) { words = l?.words || {}; document.documentElement.lang = l?.code || 'en'; document.documentElement.dir = l?.rtl ? 'rtl' : 'ltr' }
+export const t = s => (typeof s === 'string' && Object.hasOwn(words, s) ? words[s] : s)
+
 // ---------- formatting ----------
 const nf = new Intl.NumberFormat('en', { maximumFractionDigits: 2 }), mf = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), cf = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
 const df = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
 export const money = v => mf.format(+v || 0), number = v => nf.format(+v || 0), compact = v => cf.format(+v || 0)
-export const date = v => (v ? df.format(new Date(v.slice(0, 10) + 'T00:00Z')) : '')
+let pattern = ''
+export const setDateFormat = f => { pattern = /^(YYYY-MM-DD|DD\/MM\/YYYY|MM\/DD\/YYYY)$/.test(f) ? f : '' }
+export const date = v => (!v ? '' : pattern ? pattern.replace('YYYY', v.slice(0, 4)).replace('MM', v.slice(5, 7)).replace('DD', v.slice(8, 10)) : df.format(new Date(v.slice(0, 10) + 'T00:00Z')))
 export const today = () => new Date().toLocaleDateString('sv')
 export const valueAt = (o, k) => k.split('.').reduce((x, p) => x?.[p], o)
 export function show(f, v) {
@@ -57,7 +65,7 @@ export const isNum = f => ['num', 'money'].includes(f?.type)
 export function download(name, content, type = 'text/csv;charset=utf-8') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([content], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000) }
 export const titleOf = parts => (parts[0] === 'm' ? MODELS[parts[1]]?.label : parts[0] === 'r' ? REPORT_LABELS[parts[1]] : { actions: 'Action Centre', shipment: 'Shipment Dashboard', quote: 'Quote Dashboard', onboarding: 'Onboarding Dashboard', booking: 'Carrier Booking Dashboard', target: 'Target vs Actual' }[parts[1]]) || ''
 export const ranges = () => {
-  const t = today(), y = +t.slice(0, 4), m = +t.slice(5, 7), iso = (Y, M, D) => new Date(Date.UTC(Y, M - 1, D)).toISOString().slice(0, 10), q = Math.floor((m - 1) / 3)
+  const d0 = today(), y = +d0.slice(0, 4), m = +d0.slice(5, 7), iso = (Y, M, D) => new Date(Date.UTC(Y, M - 1, D)).toISOString().slice(0, 10), q = Math.floor((m - 1) / 3)
   const month = (label, k) => [label, iso(y, m - k, 1), iso(y, m - k + 1, 0)]
   return [month('This month', 0), month('Last month', 1), [`This quarter`, iso(y, q * 3 + 1, 1), iso(y, q * 3 + 4, 0)], ['Last quarter', iso(y, q * 3 - 2, 1), iso(y, q * 3 + 1, 0)], ['This year', `${y}-01-01`, `${y}-12-31`], ['Last year', `${y - 1}-01-01`, `${y - 1}-12-31`], ...(chosenYear() ? [[`Fiscal year ${chosenYear().name}`, chosenYear().from, chosenYear().to]] : [])]
 }

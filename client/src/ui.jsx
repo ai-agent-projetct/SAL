@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import qrcode from 'qrcode-generator'
-import { LISTS, MODELS, canWrite, choices, listEntries, visible } from '../../shared/schema.js'
-import { api, show } from './api.js'
+import { LISTS, MODELS, can, choices, listEntries, visible } from '../../shared/schema.js'
+import { api, show, t as tr } from './api.js'
 
 export const Ctx = createContext(null)
 export const useApp = () => useContext(Ctx)
@@ -12,25 +12,25 @@ const P = {
   SEA: 'M3 14h18l-2.500 5H6zM6 14V9h5V6h4v8M15 9h3v5', AIR: 'M3 13l8-1 4-8h2l-2 8 4-.5 1.500-2H22l-1 4 1 4h-1.500L19 15.500 15 15l2 6h-2l-4-7-8-1z', ROA: 'M2 6h12v11H2zM14 10h4l4 4v3h-8zM6 17a2 2 0 100 4 2 2 0 000-4M18 17a2 2 0 100 4 2 2 0 000-4', RAIL: 'M6 4h12v13H6zM6 11h12M9 14h.01M15 14h.01M8 17l-3 4M16 17l3 4', COU: 'M4 8h16v12H4zM4 8l3-4h10l3 4M12 4v8',
 }
 export const Icon = ({ n, size = 18 }) => <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={P[n] || P.box} /></svg>
-export const Btn = ({ icon, children, kind = '', ...p }) => <button type="button" className={`btn ${kind} ${children ? '' : 'sq'}`} {...p}>{icon && <Icon n={icon} size={16} />}{children}</button>
+export const Btn = ({ icon, children, kind = '', ...p }) => <button type="button" className={`btn ${kind} ${children ? '' : 'sq'}`} {...p}>{icon && <Icon n={icon} size={16} />}{tr(children)}</button>
 
 export function Menu({ label, icon, children, kind = 'ghost', align = 'left', title }) {
   const [on, set] = useState(false), ref = useRef()
   useEffect(() => { if (!on) return; const off = e => { if (e.type === 'keydown' ? e.key === 'Escape' : !ref.current?.contains(e.target)) set(false) }; addEventListener('pointerdown', off); addEventListener('keydown', off); return () => { removeEventListener('pointerdown', off); removeEventListener('keydown', off) } }, [on])
-  return <div className="menu" ref={ref}><Btn icon={icon} kind={kind} aria-expanded={on} aria-label={title} title={title} onClick={() => set(!on)}>{label}{label && <Icon n="down" size={13} />}</Btn>{on && <div className={`pop ${align}`} onClick={e => { if (e.target.closest('[data-close]')) set(false) }}>{children}</div>}</div>
+  return <div className="menu" ref={ref}><Btn icon={icon} kind={kind} aria-expanded={on} aria-label={title} title={title} onClick={() => set(!on)}>{tr(label)}{label && <Icon n="down" size={13} />}</Btn>{on && <div className={`pop ${align}`} onClick={e => { if (e.target.closest('[data-close]')) set(false) }}>{children}</div>}</div>
 }
-export const Item = ({ on, children, keep, ...p }) => <button type="button" className="item" {...(keep ? {} : { 'data-close': '' })} {...p}>{on !== undefined && <span className="tick">{on && <Icon n="check" size={14} />}</span>}{children}</button>
+export const Item = ({ on, children, keep, ...p }) => <button type="button" className="item" {...(keep ? {} : { 'data-close': '' })} {...p}>{on !== undefined && <span className="tick">{on && <Icon n="check" size={14} />}</span>}{tr(children)}</button>
 
 export function Modal({ title, onClose, children, wide, foot }) {
   const ref = useRef()
   useEffect(() => { const d = ref.current; d.showModal(); d.querySelector('.body :is(input, select, textarea)')?.focus(); return () => d.close() }, [])
-  return <dialog ref={ref} className={wide ? 'wide' : ''} aria-label={title} onCancel={e => { e.preventDefault(); onClose() }}><header><h2>{title}</h2><Btn icon="x" kind="ghost" aria-label="Close" onClick={onClose} /></header><div className="body">{children}</div>{foot && <footer>{foot}</footer>}</dialog>
+  return <dialog ref={ref} className={wide ? 'wide' : ''} aria-label={title} onCancel={e => { e.preventDefault(); onClose() }}><header><h2>{tr(title)}</h2><Btn icon="x" kind="ghost" aria-label="Close" onClick={onClose} /></header><div className="body">{children}</div>{foot && <footer>{foot}</footer>}</dialog>
 }
-export const Empty = ({ title, children }) => <div className="empty"><strong>{title}</strong>{children && <p>{children}</p>}</div>
+export const Empty = ({ title, children }) => <div className="empty"><strong>{tr(title)}</strong>{children && <p>{children}</p>}</div>
 export const Problem = ({ text, retry }) => <div className="empty" role="alert"><strong>{text}</strong>{retry && <Btn onClick={retry}>Try again</Btn>}</div>
 
 const TONE = { good: ['Completed', 'Approved', 'Accepted', 'Posted', 'Confirmed', 'Arrived', 'Active', 'Done', 'Resolved', 'Qualified', 'Imported', 'Onboarding Form Received', 'Vendor Bill Approved', 'Vendor Rate Submitted', 'Job Close', 'Available', 'Free', 'Paid', 'Matched', 'Delivered', 'Settled'], bad: ['Cancelled', 'Cancel', 'Rejected', 'Expired', 'Disqualified', 'Vendor Bill Rejected', 'Renegotiate Rejected'], wait: ['Waiting for your rate', 'Pending Vendor Bill Upload', 'To Approve', 'Pricing Team Approval', 'Renegotiate', 'On Hold', 'Vendor Bill Upload - Approval Pending', 'Requested', 'Onboarding Form Sent'], go: ['In Transit', 'Booked', 'HBL Generated', 'Sent', 'Open', 'HAWB Generated', 'HLR Generated', 'Nomination Generated', 'Locked', 'In Use', 'Ext.Booked', 'In Progress', 'Invoiced', 'Dispatched', 'In Store', 'Scanned', 'Vendor Rate Requested'] }
-export const State = ({ s }) => (s ? <span className={`state ${Object.keys(TONE).find(t => TONE[t].includes(s)) || ''}`}>{s}</span> : null)
+export const State = ({ s }) => (s ? <span className={`state ${Object.keys(TONE).find(t => TONE[t].includes(s)) || ''}`}>{tr(s)}</span> : null)
 
 // ---------- signature: the route strip ----------
 const code = (p, l) => /\((\w+)\)$/.exec(p?.name || l?.name || '')?.[1] || (p?.name || l?.name || '—').slice(0, 5).toUpperCase()
@@ -48,7 +48,7 @@ export function Route({ d, big }) {
 // ---------- fields ----------
 export function RelPicker({ f, value, onChange, id, multi }) {
   const { user, fail } = useApp(), [q, setQ] = useState(null), [rows, setRows] = useState([]), [i, setI] = useState(0), box = useRef(), list = useId()
-  const m = MODELS[f.opt], canAdd = q?.trim() && canWrite(user.role, f.opt, user.rights) && m.required.length === 1 && m.required[0] === 'name' && !rows.some(r => r.name.toLowerCase() === q.trim().toLowerCase())
+  const m = MODELS[f.opt], canAdd = q?.trim() && can(user, f.opt, 'create') && m.required.length === 1 && m.required[0] === 'name' && !rows.some(r => r.name.toLowerCase() === q.trim().toLowerCase())
   useEffect(() => { if (q === null) return; let on = true; const t = setTimeout(() => api(`names/${f.opt}?q=${encodeURIComponent(q)}`).then(r => { if (on) { setRows(r); setI(0) } }, fail), 150); return () => { on = false; clearTimeout(t) } }, [q])
   const pick = r => { setQ(null); if (r) onChange(multi ? [...(value || []).filter(v => v.id !== r.id), r] : r) }
   const add = async () => { try { const d = await api('m/' + f.opt, { name: q.trim(), ...(f.opt === 'org' ? { partyTypes: [/vendor|creditor|transporter|carrier/i.test(f.key) ? 'Vendor' : 'Customer'] } : {}) }); pick({ id: d._id, name: d.display }) } catch (e) { fail(e) } }
@@ -72,9 +72,9 @@ function DocInput({ p, onChange }) {
   return <><input type="file" disabled={busy} accept=".pdf,.txt,.png,.jpg,.jpeg,application/pdf,text/plain,image/png,image/jpeg" aria-label="Choose a PDF, text file, photo or scan" onChange={async e => { const x = e.target.files[0]; if (!x) return; setBusy(true); setScan(false); try { const r = await api('read-text', x); setScan(r.scanned); onChange(r.text) } catch (err) { fail(err) } finally { setBusy(false) } }} />{busy && <p role="status">Reading the file. A photo or scan can take a minute.</p>}{scan && <p className="hint" role="status">This text was read from a picture. Compare every number with the original before you continue.</p>}<textarea rows={9} className="mono" {...p} placeholder="The text of the document appears here. You can also paste it." /></>
 }
 // The square code of a registered e-invoice, drawn as one path.
-export function Qr({ text, size = 150 }) {
+export function Qr({ text, size = 150, label = 'E-invoice code' }) {
   const [n, path] = useMemo(() => { try { const q = qrcode(0, text.length > 300 ? 'L' : 'M'); q.addData(text); q.make(); const n = q.getModuleCount(); let p = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) p += `M${x} ${y}h1v1h-1z`; return [n, p] } catch { return [0, ''] } }, [text]) // too long for a code: nothing is drawn
-  return n > 0 && <svg className="qr" width={size} height={size} viewBox={`-4 -4 ${n + 8} ${n + 8}`} role="img" aria-label="E-invoice code"><path fill="#fff" d={`M-4 -4h${n + 8}v${n + 8}h-${n + 8}z`} /><path fill="#000" shapeRendering="crispEdges" d={path} /></svg>
+  return n > 0 && <svg className="qr" width={size} height={size} viewBox={`-4 -4 ${n + 8} ${n + 8}`} role="img" aria-label={label}><path fill="#fff" d={`M-4 -4h${n + 8}v${n + 8}h-${n + 8}z`} /><path fill="#000" shapeRendering="crispEdges" d={path} /></svg>
 }
 // A text box that offers the entries of a list and still takes any other text.
 function Suggest({ f, value, p }) { const id = useId(); return <><input type="text" {...p} list={id} /><datalist id={id}>{choices(f.opt, value).map(([k, l]) => <option key={k} value={l} />)}</datalist></> }
@@ -97,7 +97,7 @@ export function Input({ f, value, onChange, id, states, bare }) {
 export function Field({ f, rec, edit, onChange, states, locked }) {
   const id = useId(), v = rec[f.key]
   if (!visible(f.cond, rec)) return null
-  if (!edit || locked) return <div className="field"><label>{f.label}</label><div className={`val ${isLong(f) ? 'long' : ''}`}>{f.type === 'qr' && v ? <><Qr text={v} /><p className="mono wrap">{v}</p></> : f.type === 'rel' && v ? <a href={`#/m/${f.opt}/${v.id}`}>{v.name}</a> : f.type === 'text' && /^https?:\/\//.test(v || '') ? <a href={v} target="_blank" rel="noopener noreferrer">{v}</a> : f.type === 'tags' ? v?.map(t => <span className="tag" key={t}>{t}</span>) : show(f, v) || <span className="none">—</span>}</div></div>
-  return <div className="field edit"><label htmlFor={id}>{f.label}</label><div><Input {...{ f, id, states }} value={v} onChange={x => onChange(f.key, x)} /></div></div>
+  if (!edit || locked) return <div className="field"><label>{tr(f.label)}</label><div className={`val ${isLong(f) ? 'long' : ''}`}>{f.type === 'qr' && v ? <><Qr text={v} /><p className="mono wrap">{v}</p></> : f.type === 'rel' && v ? <a href={`#/m/${f.opt}/${v.id}`}>{v.name}</a> : f.type === 'text' && /^https?:\/\//.test(v || '') ? <a href={v} target="_blank" rel="noopener noreferrer">{v}</a> : f.type === 'tags' ? v?.map(t => <span className="tag" key={t}>{t}</span>) : show(f, v) || <span className="none">—</span>}</div></div>
+  return <div className="field edit"><label htmlFor={id}>{tr(f.label)}</label><div><Input {...{ f, id, states }} value={v} onChange={x => onChange(f.key, x)} /></div></div>
 }
 const isLong = f => f.type === 'area'

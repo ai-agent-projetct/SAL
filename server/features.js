@@ -30,8 +30,9 @@ export async function guardStatus(k, d, p, user) {
   if (k === 'opportunity') {
     if (state === 'Closed') { if (!p.outcome) throw new Fail('Choose Won or Lost to close this opportunity'); if (p.outcome === 'Lost' && !p.lostReason) throw new Fail('Choose the reason it was lost'); Object.assign(patch, { outcome: p.outcome, lostReason: p.outcome === 'Lost' ? p.lostReason : null, closedOn: today() }) } else Object.assign(patch, { outcome: null, lostReason: null, closedOn: null })
   }
-  if (k === 'house' && state === 'Booked') await checkCredit(d.customer, user, d.ref)
+  if (k === 'house' && state === 'Booked') { await checkCredit(d.customer, user, d.ref); if (!d.quote && await setting('bookingNeedsQuote') === 'Yes') throw new Fail(`${d.ref} has no quote. A quote is needed before a shipment is booked.`, 409) }
   if (['house', 'master', 'job'].includes(k)) {
+    if (state === 'Job Close' && await setting('closeNeedsFile') === 'Yes' && !await db.collection('files').countDocuments({ model: k, id: d._id })) throw new Fail(`Attach a document to ${d.ref} before you close it`, 409)
     if (['Completed', 'Job Close'].includes(state) && d.state !== 'Job Close') {
       const open = await openBilling(k, d, state)
       if (open.length) {

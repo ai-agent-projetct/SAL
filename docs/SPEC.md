@@ -70,6 +70,21 @@ The number in brackets is the feature number in the proposal document.
 - An organization shows which others had the same tax ID when it was last saved.
 - Side menu: any page can be pinned. Pins are kept in the browser.
 
+## Imports, Word reports, groups and products
+
+- Mapping: a scanned file can be checked first (Generate Discrepancy Log), values can be translated (Master data mapping) and missing linked records can be created. Child mappings run first on the same file. They skip names that exist and take each name once.
+- ETL Operation: Revoke Data deletes the records an import created. Records that were changed or are in use are kept and listed. Imports made before this version cannot be undone. Records that an import only updated are not changed back.
+- Rows that fail, in a list import or in a table such as the tariff charges, can be downloaded with an Error column.
+- Docx Reports: attach a .docx to the record; the newest one is used. Write {{field}} for a value, {{customer.email}} for a field of a linked record, and {{charges.sell}} in a table row to repeat that row for every line. Fields Download lists every name. The report then appears under Print on the records of that module, for the allowed companies.
+- Groups: Extra Rights are added to those of the user. Access Menus limit the side menu; this only tidies the screen, access rights are what protects records. Access rights can only narrow the access group of the user. If several groups name the same record type, what any of them allows is allowed.
+- Record rules: a user sees the records that match all rules of one group, for each group with rules on that record type. The rules cover that record type only, so set one for charges or invoices as well when needed. People with record rules, or without read access to some record type, cannot open reports and dashboards, because totals would show the rest. Administrators are not limited.
+- Accept quotes directly allows Direct Quote Accept, without sending the quote. Approve freight quotes does not cover service job quotes.
+- Products: Create Variants makes one product for every combination of attribute values, with the extra prices added. Variants are not added by Fetch Charge Master.
+- Price lists: a rule for the product comes before one for its category, then one for everything; after that the highest quantity step that is reached. They apply when a quote fetches the charge master, or with Apply Price List.
+- Tax distribution: a tax can be split over several accounts by percentage, with a second split for credit notes. The percentages add up to 100; the last line takes the rounding.
+- Journal entries: Reverse Entry posts the opposite entry once. Reset to Draft takes an entry out of the accounts so that it can be changed.
+- A payment acquirer with Capture Amount Manually reserves a dummy card payment. The invoice stays open until Capture Payment; Void Payment releases it.
+
 ## Connections to outside systems
 
 - Without an active connection every message keeps its simulated answer and says so. With one, a refusal or a lost answer is shown and never replaced by a simulated one.

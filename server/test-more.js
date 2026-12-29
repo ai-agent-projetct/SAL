@@ -1,0 +1,105 @@
+// Checks of import undo, Word templates, groups, price lists, variants, tax splits, card reservations, settings and languages: node server/test-more.js
+import assert from 'node:assert/strict'
+import { Binary } from 'mongodb'
+import { SETTINGS } from '../shared/schema.js'
+import { applyGroups, guardRecord, limited } from './access.js'
+import { runAction } from './actions.js'
+import { buildQuery, create, get, model, search, today, addDays, update } from './core.js'
+import { close, col, connect, db } from './db.js'
+import { fill, sample, unzip, zip } from './docx.js'
+import { languageOf, printWord, wordReports } from './more.js'
+import { payDummy } from './pay.js'
+import { entriesOf, journal, priceOf, report } from './reports.js'
+import { indexes, seed } from './seed.js'
+
+let n = 0, all = 0
+const ok = async (name, fn) => { all++; try { await fn(); n++; console.log('ok  ', name) } catch (e) { process.exitCode = 1; console.log('FAIL', name, '\n    ', e.stack.split('\n').slice(0, 5).join('\n     ')) } }
+const near = (a, b) => assert.ok(Math.abs(a - b) < 0.02, `${a} vs ${b}`), text = b => unzip(b).get('word/document.xml').toString()
+
+await ok('Word files: split fields, repeated rows, escaping, damaged files', () => {
+  const p = s => `<w:p><w:r><w:t>${s}</w:t></w:r></w:p>`, doc = x => zip(new Map([['word/document.xml', Buffer.from(`<w:document><w:body>${x}</w:body></w:document>`)]])), rows = k => k === 'lines' && [{ a: '1' }, { a: '2' }].map(r => c => r[c]), v = k => ({ who: 'A & <B>', two: 'x\ny' })[k] ?? ''
+  const out = text(fill(doc('<w:p><w:r><w:t>To {{w</w:t></w:r><w:r><w:t>ho}}, hi</w:t></w:r></w:p>' + p('{{ two }}{{none}}') + `<w:tbl><w:tr>${p('Head')}</w:tr><w:tr>${p('{{lines.a}}')}</w:tr></w:tbl>`), v, rows))
+  assert.match(out, /To A &amp; &lt;B&gt;<\/w:t><\/w:r><w:r><w:t[^>]*>, hi/); assert.match(out, />x<\/w:t><w:br\/><w:t[^>]*>y</); assert.doesNotMatch(out, /\{\{/); assert.equal(out.match(/<w:tr>/g).length, 3)
+  assert.throws(() => unzip(Buffer.from('not a zip')), /not a Word file/); const cut = doc(p('x')); assert.throws(() => unzip(cut.subarray(30)), /not a Word file/)
+})
+
+await connect({ memory: true, name: 'more' }); await indexes(); await seed('test-only-pass1', 0.2)
+const admin = await col('user').findOne({ role: 'Administrator' }), act = (k, d, key, p = {}, u = admin) => runAction(k, d._id ?? d, key, p, u), org = await col('org').findOne({ partyTypes: 'Customer' }), usd = await col('currency').findOne({ code: 'USD' })
+const invoice = async (price, more = {}) => { const d = await create('proforma', { customer: org._id, date: today(), currency: usd._id, lines: [{ description: 'Test', qty: 1, price, exRate: 1 }], ...more }, admin); await act('proforma', d, 'approveInvoice'); return get('proforma', d._id) }
+const setTo = async (code, value) => { const s = await col('setting').findOne({ code }); await update('setting', s._id, { value }, admin) }, balanced = async () => near((await journal()).reduce((s, e) => s + e.debit - e.credit, 0), 0)
+
+await ok('imports: discrepancies, masters, children first, undo keeps changed records', async () => {
+  const cols = fs => fs.map(([source, field]) => ({ source, field })), m = await create('mapping', { name: 'Orgs', model: 'org' }, admin), kid = await create('mapping', { name: 'Goods', model: 'commodity', columns: cols([['Good', 'name']]) }, admin)
+  await act('mapping', m, 'scan', { csv: 'Name,Land,Good\nUndo One,UAE-X,Marble\nUndo Two,Atlantis,Marble\nUndo Three,UAE-X,Glass' }); const land = await col('country').findOne()
+  await update('mapping', m._id, { columns: cols([['Name', 'name'], ['Land', 'country']]), values: [{ field: 'Country', from: 'uae-x', to: land.name }], children: [{ mapping: kid._id }] }, admin)
+  const before = await col('org').countDocuments(); await act('mapping', m, 'checkData'); let d = await get('mapping', m._id); assert.equal(d.problems.length, 1); assert.equal(d.problems[0].row, 2); assert.equal(await col('org').countDocuments(), before)
+  const r = await act('mapping', m, 'runImport'), run = await get('etlRun', +r.open.split('/')[2]); assert.equal(run.created, 4); assert.equal(run.failed, 1); assert.equal(await col('commodity').countDocuments({ name: 'Marble' }), 1)
+  assert.ok((await report('grandDiscrepancyReport', { from: today(), to: today() })).rows.some(x => x.value === 'Atlantis'))
+  const one = await col('org').findOne({ name: 'Undo One' }); await update('org', one._id, { email: 'a@b.example' }, admin); await act('etlRun', run, 'revokeRun'); assert.equal(await col('org').countDocuments(), before + 1); assert.equal(await col('commodity').countDocuments({ name: 'Marble' }), 0); d = await get('etlRun', run._id); assert.match(d.kept, /changed after the import/); assert.equal(d.revokedOn ?? null, null)
+  await act('mapping', m, 'createMasters'); assert.ok(await col('country').findOne({ name: 'Atlantis' })); await assert.rejects(act('mapping', m, 'createMasters'), /Nothing is missing/); assert.match((await act('mapping', m, 'downloadTemplate')).download.text, /Name/)
+})
+
+await ok('Word templates print a real record, only for allowed companies', async () => {
+  const r = await create('docReport', { name: 'Offer', model: 'Quote', active: true, terms: 'Pay soon' }, admin), q = await col('quote').findOne({ 'charges.0': { $exists: true } }); await assert.rejects(printWord(r, 'quote', q), /no Word file/)
+  await act('docReport', r, 'sampleTemplate'); const got = text((await printWord(await get('docReport', r._id), 'quote', q, 'Pay now')).data); assert.ok(got.includes(q.ref)); assert.ok(got.includes('Pay now')); assert.doesNotMatch(got, /\{\{/); assert.equal((await wordReports('quote', q)).some(x => x.id === r._id), true)
+  const other = await col('company').findOne({ _id: { $ne: q.company?.id } }); await update('docReport', r._id, { companies: [other._id] }, admin); assert.equal((await wordReports('quote', q)).some(x => x.id === r._id), false)
+  assert.doesNotMatch((await act('docReport', r, 'techFields')).download.text, /password/i)
+  await db.collection('files').insertOne({ model: 'docReport', id: r._id, name: 'x.docx', at: new Date(Date.now() + 1e3).toISOString(), data: new Binary(sample('T', [{ key: 'customer.email', label: 'E' }], [])) }); await update('docReport', r._id, { companies: [] }, admin); assert.ok(text((await printWord(await get('docReport', r._id), 'quote', q)).data).includes((await get('org', q.customer.id)).email))
+})
+
+await ok('groups narrow records, rights and menus, and follow the groups they inherit', async () => {
+  const u = await col('user').findOne({ role: 'Sales' }), base = await create('group', { name: 'Base', rights: ['Accept quotes directly'], menus: ['Sales & CRM'], rules: [{ name: 'mine', model: 'quote', field: 'salesAgent', op: 'is', value: '$me' }] }, admin)
+  await create('group', { name: 'Team', users: [u._id], inherits: [base._id], access: [{ model: 'bill', read: false }, { model: 'org', read: true, write: true, create: true, delete: false }] }, admin); const me = await applyGroups({ ...u })
+  assert.ok(me.rights.includes('Accept quotes directly')); assert.deepEqual(me.menus, ['Sales & CRM']); assert.ok(limited(me)); const { can } = await import('../shared/schema.js'); assert.ok(can(me, 'org')); assert.ok(!can(me, 'org', 'delete')); assert.ok(!can(me, 'bill', 'read')); assert.ok(!can({ ...me, access: { bill: { write: true } } }, 'bill'))
+  const seen = await search('quote', { limit: 500 }, me); assert.ok(seen.total > 0); assert.ok(seen.rows.every(q => q.salesAgent?.name === u.name)); assert.equal((await search('bill', {}, me)).total, 0)
+  const theirs = await col('quote').findOne({ 'salesAgent.id': { $ne: u._id } }); await assert.rejects(guardRecord(me, 'quote', theirs._id), /does not exist/); await guardRecord(me, 'quote', seen.rows[0]._id); await assert.rejects(guardRecord(me, 'bill', 1), /do not allow/); await guardRecord(admin, 'quote', theirs._id)
+  assert.equal((await applyGroups({ ...admin })).rules, undefined); await assert.rejects(create('group', { name: 'Bad', rules: [{ model: 'quote', field: 'nope', op: 'is', value: 'x' }] }, admin), /field name/); assert.ok(buildQuery(model('quote'), {}, me))
+})
+
+await ok('extra rights: accept a quote directly, approve freight quotes only', async () => {
+  const sales = { ...await col('user').findOne({ role: 'Sales' }), rights: [] }, q = async more => create('quote', { customer: org._id, quoteFor: 'Shipment', charges: [{ include: true, description: 'x', units: 1, sell: 100, buy: 50 }], ...more }, admin), a = await q()
+  await assert.rejects(act('quote', a, 'directAccept', {}, sales), /extra right/); await act('quote', a, 'directAccept', {}, { ...sales, rights: ['Accept quotes directly'] }); assert.equal((await get('quote', a._id)).state, 'Accepted')
+  for (const [quoteFor, works] of [['Shipment', true], ['Service Job', false]]) { const b = await q({ quoteFor }); await col('quote').updateOne({ _id: b._id }, { $set: { state: 'To Approve', approver: { id: admin._id, name: admin.name } } }); const p = act('quote', b, 'approve', {}, { ...sales, rights: ['Approve freight quotes'] }); works ? await p : await assert.rejects(p, /approver/) }
+})
+
+await ok('price lists, quantity steps and variants', async () => {
+  const c = { _id: 1, sell: 100, buy: 60, category: { id: 9 } }, rules = [{ by: 'Discount %', value: 5 }, { by: 'Discount %', value: 10, category: { id: 9 }, minQty: 5 }, { by: 'Cost + Margin %', value: 40, charge: { id: 1 }, minQty: 10 }, { by: 'Fixed Price', value: 1, to: '2020-01-01' }]
+  assert.deepEqual([1, 5, 10].map(q => priceOf(c, rules, q, today())), [95, 90, 100]); assert.equal(priceOf(c, [], 1, today(), true), null)
+  const item = await create('chargeMaster', { name: 'Crew', code: 'CRW', sell: 200, buy: 100, basis: 'Shipment' }, admin), attr = await create('productAttribute', { name: 'Speed', values: [{ name: 'Slow' }, { name: 'Fast', extra: 50 }] }, admin); await update('chargeMaster', item._id, { attributes: [{ attribute: attr._id }] }, admin)
+  await act('chargeMaster', item, 'makeVariants'); const vs = await col('chargeMaster').find({ 'variantOf.id': item._id }).sort({ sell: 1 }).toArray(); assert.deepEqual(vs.map(v => v.sell), [200, 250]); await assert.rejects(act('chargeMaster', item, 'makeVariants'), /exists already/)
+  const l = await create('pricelist', { name: 'Fair', active: true, rules: [{ charge: item._id, by: 'Fixed Price', value: 150 }] }, admin); await update('org', org._id, { pricelist: l._id }, admin); const q = await create('quote', { customer: org._id, exRate: 1, charges: [{ include: true, charge: item._id, units: 1, sell: 200, buy: 100 }] }, admin); await act('quote', q, 'applyPrices'); assert.equal((await get('quote', q._id)).charges[0].sell, 150)
+  assert.ok((await report('priceList', { from: today(), to: today() })).rows.length); await update('org', org._id, { pricelist: null }, admin)
+})
+
+await ok('a tax is split over accounts without losing a cent, and back on a credit note', async () => {
+  const [a, b, c] = await col('account').find({ accType: 'Expense' }).limit(3).toArray(), split = ps => ps.map(([x, percent]) => ({ account: x._id, percent }))
+  await assert.rejects(create('tax', { name: 'Bad', rate: 5, split: split([[a, 60]]) }, admin), /add up to 100/); const t = await create('tax', { name: 'Split', rate: 10, split: split([[a, 33.33], [b, 66.67]]), refundSplit: split([[c, 100]]) }, admin)
+  const d = await invoice(99.99, { lines: [{ description: 'x', qty: 1, price: 99.99, exRate: 1, tax: t._id }] }), es = await entriesOf('proforma', d._id), of = x => es.filter(e => e.account.startsWith(x.code)).reduce((s, e) => s + e.credit - e.debit, 0); near(of(a) + of(b), d.taxTotal); assert.ok(of(a) > 0); near(es.reduce((s, e) => s + e.debit - e.credit, 0), 0)
+  await act('proforma', d, 'createInvoice'); const r = await act('proforma', d, 'creditNote', { reason: 'Test' }), note = +r.open.split('/')[2]; await act('proforma', note, 'approveInvoice').catch(() => {}); assert.ok((await entriesOf('proforma', note)).some(e => e.account.startsWith(c.code) && e.debit > 0)); await balanced()
+})
+
+await ok('a card is reserved, then captured once or released', async () => {
+  process.env.DUMMY_PAYMENT = '1'; await create('paymentAcquirer', { name: 'By hand', manual: true, active: true }, admin); const d = await invoice(80), pay = async x => payDummy(await get('proforma', x._id), { method: 'Card' })
+  await pay(d); let now = await get('proforma', d._id); assert.equal(now.authorised, now.due); assert.ok(now.due > 0); await assert.rejects(pay(d), /not switched on/); await act('proforma', d, 'capturePayment'); now = await get('proforma', d._id); assert.equal(now.due, 0); assert.equal(now.authorised, null); await assert.rejects(act('proforma', d, 'capturePayment'))
+  const e = await invoice(30); await pay(e); await act('proforma', e, 'voidPayment'); now = await get('proforma', e._id); assert.equal(now.authorised, null); assert.ok(now.due > 0); assert.equal((await act('proforma', e, 'paymentLink')).link.path, `/?invoice=${e._id}`); await balanced()
+})
+
+await ok('entries are reversed once, or go back to draft', async () => {
+  const [a, b] = await col('account').find().limit(2).toArray(), e = await create('journalEntry', { name: 'X', date: today(), lines: [{ account: a._id, debit: 10 }, { account: b._id, credit: 10 }] }, admin); await act('journalEntry', e, 'postEntry')
+  const r = await act('journalEntry', e, 'reverseEntry', { reason: 'Wrong' }), back = await get('journalEntry', +r.open.split('/')[2]); assert.equal(back.lines[0].credit, 10); await assert.rejects(act('journalEntry', e, 'reverseEntry'), /Already reversed/); await assert.rejects(act('journalEntry', e, 'resetEntry'), /reverses this entry/)
+  await act('journalEntry', back, 'cancelEntry'); await act('journalEntry', e, 'resetEntry'); assert.equal((await get('journalEntry', e._id)).state, 'Draft'); await balanced()
+})
+
+await ok('settings are checked and change the rules', async () => {
+  assert.equal(await col('setting').countDocuments({ code: { $in: SETTINGS.map(s => s[0]) } }), SETTINGS.length); await assert.rejects(setTo('creditCheck', 'Maybe'), /Yes or No/); await assert.rejects(setTo('sessionDays', 'x'), /number/)
+  await setTo('quoteValidDays', '10'); const q = await create('quote', { customer: org._id, charges: [{ include: true, description: 'x', units: 1, sell: 100, buy: 95 }] }, admin); assert.equal(q.expiryDate, addDays(today(), 10)); await setTo('quoteMinMargin', '20'); await assert.rejects(act('quote', q, 'publish'), /margin/); await setTo('quoteMinMargin', '0')
+  await setTo('billNeedsFile', 'No'); const v = await col('org').findOne({ partyTypes: 'Vendor' }), bill = () => create('bill', { vendor: v._id, reference: 'DUP-9', dueDate: today(), lines: [{ description: 'x', qty: 1, price: 5, exRate: 1 }] }, admin), one = await bill(); await act('bill', one, 'post'); await assert.rejects(act('bill', await bill(), 'post'), /already sent bill/)
+  await setTo('closeNeedsFile', 'Yes'); await setTo('bookingNeedsQuote', 'Yes'); const h = await create('house', { customer: org._id, transportMode: 'SEA', shipmentType: 'EXP', cargoType: 'FCL' }, admin); await assert.rejects(act('house', h, 'changeStatus', { state: 'Booked' }), /no quote/)
+  await setTo('creditNoteReason', 'Yes'); const i = await invoice(5); await act('proforma', i, 'createInvoice'); await assert.rejects(act('proforma', i, 'creditNote', {}), /reason/)
+})
+
+await ok('screen language and cost sheet', async () => {
+  const u = await col('user').findOne({ role: 'Sales' }), l = await col('language').findOne({ isoCode: 'de' }); await act('language', l, 'activateLanguage'); const w = await languageOf({ ...u, language: { id: l._id } }); assert.equal(w.words.Save, 'Speichern'); assert.equal(w.rtl, false); assert.equal(await languageOf(u), null)
+  const h = await col('house').findOne({ 'fin.estRev': { $gt: 0 } }); assert.match((await act('house', h, 'sendCostSheet', { to: 'boss@example.com' })).message, /simulated/)
+})
+console.log(`${n} of ${all} checks passed`); await close(); process.exit()

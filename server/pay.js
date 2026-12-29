@@ -1,6 +1,7 @@
 // Paying an invoice online, on the payment page of the provider. Card details never reach Portlane.
 import { col, db } from './db.js'
-import { Fail, chat, get, now } from './core.js'
+import { Fail, chat, get, now, setting } from './core.js'
+import { keep } from './features.js'
 import { runAction } from './actions.js'
 import { chores } from './jobs.js'
 import { LINK, byCode, closeSession, keyStatus, linkFor, major, minor, paySession, readSession, stripeSigned } from './links.js'
@@ -9,12 +10,16 @@ const book = () => db.collection('onlinePayments'), SYSTEM = { name: 'Online pay
 const payable = d => d.booked && d.moveType === 'Pro Forma' && d.due > 0
 const payLink = async d => { const l = await linkFor(LINK.PAY, { company: d.company }); return l && !/missing/.test(keyStatus(l)) ? l : null }
 // The dummy payment moves no money but closes the invoice, so it works only with DUMMY_PAYMENT=1 and never next to a real provider.
-export const canPay = async d => payable(d) && (await payLink(d) ? true : process.env.DUMMY_PAYMENT === '1' && !await linkFor(LINK.PAY, { company: d.company }) && 'dummy')
+export const canPay = async d => payable(d) && !d.authorised && await setting('portalPay') !== 'No' && (await payLink(d) ? true : process.env.DUMMY_PAYMENT === '1' && !await linkFor(LINK.PAY, { company: d.company }) && 'dummy')
 export async function payDummy(d, { method, decline } = {}) {
   if (!payable(d)) throw new Fail('There is nothing to pay on this invoice'); if (await canPay(d) !== 'dummy') throw new Fail('Dummy payment is not switched on')
   if (!['Card', 'Bank transfer'].includes(method)) throw new Fail('Choose how to pay'); if (decline) throw new Fail('The dummy payment was declined. Nothing was booked.')
   if (starting.has(d._id)) throw new Fail('This payment is already being booked', 409); starting.add(d._id)
-  try { await runAction('proforma', d._id, 'payment', { amount: d.due, date: now().slice(0, 10), method, reference: `DUMMY-${d._id}-${Date.now().toString(36).toUpperCase()}` }, { name: 'Dummy payment' }) } finally { starting.delete(d._id) }
+  try {
+    if (method === 'Card' && await col('paymentAcquirer').findOne({ manual: true, active: true })) { // reserve now, book when someone here presses Capture Payment
+      await keep('proforma', d._id, { authorised: d.due, authorisedOn: now(), authorisedRef: `DUMMY-${d._id}-${Date.now().toString(36).toUpperCase()}` }, { name: 'Dummy payment' }, `${d.due} reserved on the dummy card`); return { message: 'Dummy payment reserved. We confirm it shortly. No money was moved.' }
+    }
+    await runAction('proforma', d._id, 'payment', { amount: d.due, date: now().slice(0, 10), method, reference: `DUMMY-${d._id}-${Date.now().toString(36).toUpperCase()}` }, { name: 'Dummy payment' }) } finally { starting.delete(d._id) }
   return { message: 'Dummy payment booked. No money was moved.' }
 }
 // A customer reads that paying is not possible now; the reason stays with the connection, for the office.

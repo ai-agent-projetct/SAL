@@ -116,7 +116,7 @@ async function adjustCharges(m, { kind, ratio }, user) {
 // ---------- tariffs ----------
 const tariff = (k, price) => ({
   async fetchCharges(t, _, user) {
-    const have = new Set((t.charges || []).map(c => c.charge?.id)), add = (await col('chargeMaster').find().sort({ _id: 1 }).toArray()).filter(c => (!c.mode || !t.transportMode || c.mode === t.transportMode) && !have.has(c._id)); if (!add.length) throw new Fail('Every matching charge is already on this tariff')
+    const have = new Set((t.charges || []).map(c => c.charge?.id)), add = (await col('chargeMaster').find({ variantOf: null }).sort({ _id: 1 }).toArray()).filter(c => (!c.mode || !t.transportMode || c.mode === t.transportMode) && !have.has(c._id)); if (!add.length) throw new Fail('Every matching charge is already on this tariff')
     await set(k, t, user, { charges: [...(t.charges || []), ...add.map(c => ({ charge: link(c), rate: c[price], basis: c.basis, active: true }))] }, `${add.length} charges added from the charge master`); return say(`${add.length} charges added`)
   },
   async clearCharges(t, _, user) { if (!t.charges?.length) throw new Fail('This tariff has no charges'); await set(k, t, user, { charges: [] }, 'All charges removed'); return say('All charges removed') },

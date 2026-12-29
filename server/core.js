@@ -1,7 +1,7 @@
 import { inWords } from '../shared/words.js'
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { col, db, nextId } from './db.js'
-import { BOOKED, DIVISOR, LINK, LOCKED, MASTER_LIST, MEASURE, PORTAL_ROLES, UNITS, applyLists, defaultsFor, MODELS, SYSTEM, fieldOf, listEntries, visible } from '../shared/schema.js'
+import { BOOKED, DIVISOR, LINK, LOCKED, MASTER_LIST, MEASURE, PORTAL_ROLES, SETTINGS, UNITS, applyLists, defaultsFor, MODELS, SYSTEM, fieldOf, listEntries, visible } from '../shared/schema.js'
 
 export class Fail extends Error { constructor(msg, status = 400) { super(msg); this.status = status } }
 const local = () => new Date().toLocaleString('sv').replace(' ', 'T') // server's own time zone, as people type dates
@@ -201,6 +201,9 @@ async function checkTyped(k, d, old) {
   if (k === 'payment' && d.direction === 'Internal Transfer' && (!d.journal || !d.toJournal || d.journal.id === d.toJournal.id)) throw new Fail('Choose two different bank or cash journals for a transfer')
   if (k === 'productSpec' && d.json) try { JSON.parse(d.json) } catch { throw new Fail('The specification is not valid JSON') }
   if (k === 'tax' && d.method === 'Group') { if (!d.children?.length) throw new Fail('Choose the taxes in this group'); if (await col('tax').findOne({ _id: { $in: d.children.map(c => c.id) }, method: 'Group' })) throw new Fail('A group cannot contain another group') }
+  for (const f of k === 'tax' ? ['split', 'refundSplit'] : []) if (d[f]?.length) { if (d[f].some(l => !l.account || !(num(l.percent) > 0))) throw new Fail('Give every line of the tax distribution an account and a percentage above zero'); if (Math.abs(total(d[f], l => l.percent) - 100) > 0.01) throw new Fail('The percentages of a tax distribution must add up to 100') }
+  if (k === 'group') for (const r of d.rules || []) { const f = r.model && r.op && MODELS[r.model].fields[r.field]; if (!f || ['tags', 'rels', 'password'].includes(f.type)) throw new Fail(`Record rule "${r.name || r.field || ''}": choose a record type, a condition and a field name such as ${Object.keys(MODELS[r.model]?.fields || { customer: 1 })[0]}`); if (!['set', 'unset'].includes(r.op) && !r.value) throw new Fail(`Record rule "${r.name || r.field}": enter a value`); if (['num', 'money'].includes(f.type) && r.value && !Number.isFinite(+r.value)) throw new Fail(`Record rule "${r.name || r.field}": the value must be a number`) }
+  if (k === 'setting') { const first = SETTINGS.find(s => s[0] === d.code)?.[3], v = String(d.value ?? '').trim(); if (/^(Yes|No)$/.test(first) && !/^(Yes|No)$/.test(v)) throw new Fail('Enter Yes or No'); if (/^\d+$/.test(first) && !(v !== '' && num(v) >= 0 && Number.isFinite(+v))) throw new Fail('Enter a number of zero or more'); d.value = v }
   if (k === 'webhook' && !/^https?:\/\/\S+$/.test(d.url || '')) throw new Fail('The address must start with http:// or https://')
   if (k === 'connection') {
     if (!/^[A-Z0-9_]{2,30}$/.test(d.code || '')) throw new Fail('The short code may have capital letters, digits and _ only. It is part of the key names in .env.')
@@ -362,12 +365,15 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
   const and = []
   if (q) and.push({ $or: ['ref', 'state', ...Object.values(m.fields).filter(f => ['text', 'area', 'email', 'rel', 'sel', 'tags'].includes(f.type)).map(f => path(f, f.key))].map(p => ({ [p]: { $regex: esc(q), $options: 'i' } })) })
   for (const n of named) { const f = m.filters.find(x => x[0] === n); if (f) and.push(tokens(f[1], user)) }
-  for (const { field, op, value } of custom) {
+  const condition = ({ field, op, value }) => {
     const f = Object.hasOwn(m.fields, field) || Object.hasOwn(SYSTEM, field) ? fieldOf(m, field) : null
     if (!f || !Object.hasOwn(OPS, op)) throw new Fail('Unknown filter')
     const v = ['num', 'money'].includes(f.type) ? Number(value) : f.type === 'bool' ? value === true || value === 'true' : String(value ?? '')
-    and.push({ [path(f, field)]: OPS[op](v) })
+    return { [path(f, field)]: OPS[op](v) }
   }
+  and.push(...custom.map(condition))
+  if (user?.access?.[m.key]?.read === false) and.push({ _id: -1 })
+  if (user?.rules?.[m.key]) and.push({ $or: user.rules[m.key].map(rs => ({ $and: rs.map(r => condition({ ...r, value: r.value === '$me' ? user.name : r.value })) })) }) // each group shows its own part
   for (const [k, v] of Object.entries(domain)) {
     const base = k.replace(/\.id$/, ''), [line, c] = base.split('.'), f = fieldOf(m, base) || (m.lines[line]?.cols || []).find(x => x.key === c)
     if (!f || v === Object(v)) throw new Fail('Unknown filter')

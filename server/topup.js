@@ -1,12 +1,14 @@
 // Adds the master lists, accounts and examples that newer versions need. Nothing that is already there is changed or removed,
 // so it is safe on a database with real work in it. It runs once per database, see the 'meta' collection.
 import { inWords } from '../shared/words.js'
-import { LISTS, MASTER_LIST } from '../shared/schema.js'
+import { WORDS } from '../shared/lang.js'
+import { LISTS, MASTER_LIST, SETTINGS } from '../shared/schema.js'
 import { col, db } from './db.js'
 import { addDays, addMonths, create, link, refreshFin, syncLists, today, update } from './core.js'
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
-export async function topUp() { await masters(); await second() }
+export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
+export async function topUp() { await masters(); await second(); await third() }
 async function second() { // added with the second round of fields
   if (await db.collection('meta').findOne({ _id: 'topup-2' })) return
   const add = (k, body) => create(k, body, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true }), groups = await col('accountGroup').find().toArray()
@@ -16,6 +18,17 @@ async function second() { // added with the second round of fields
   for (const [k, f] of [['payment', 'amount'], ['rateRequest', 'total']]) for (const d of await col(k).find({ words: null }).toArray()) await col(k).updateOne({ _id: d._id }, { $set: { words: inWords(d[f], d.currency?.name) } })
   for (const d of await col('serialNumber').find().toArray()) await update('serialNumber', d._id, {}, null, { internal: true })
   await db.collection('meta').updateOne({ _id: 'topup-2' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
+// Settings, a price list, a product with attributes and a screen language, added with the third round.
+async function third() {
+  if (await db.collection('meta').findOne({ _id: 'topup-3' })) return
+  const who = { name: 'Portlane setup' }, add = (k, body) => create(k, body, who, { internal: true, quiet: true, bulk: true })
+  for (const s of SETTINGS) { const row = settingRow(s), old = await col('setting').findOne({ $or: [{ code: row.code }, { name: row.name }] }); if (old) await col('setting').updateOne({ _id: old._id }, { $set: { code: row.code, area: row.area, description: row.description } }); else await add('setting', row) }
+  if (!await col('productAttribute').countDocuments({}, { limit: 1 })) for (const [name, values] of [['Service speed', [['Standard', 0], ['Express', 120]]], ['Time window', [['Weekday', 0], ['Weekend', 80]]]]) await add('productAttribute', { name, active: true, values: values.map(([name, extra]) => ({ name, extra })) })
+  if (!await col('pricelist').countDocuments({}, { limit: 1 })) { const item = await col('chargeMaster').findOne({ sell: { $gt: 0 } }); await add('pricelist', { name: 'Regular exhibitors', active: true, rules: [{ by: 'Discount %', value: 5 }, ...(item ? [{ charge: link(item), by: 'Discount %', value: 10, minQty: 5 }] : [])] }) }
+  for (const o of await col('org').find({ pricelist: { $type: 'string' } }).toArray()) await col('org').updateOne({ _id: o._id }, { $set: { pricelist: link(await col('pricelist').findOne({ name: o.pricelist }) || await add('pricelist', { name: o.pricelist, active: true })) } }) // it was plain text before
+  for (const l of await col('language').find({ active: true, words: null }).toArray()) if (WORDS[l.isoCode || l.code]) await col('language').updateOne({ _id: l._id }, { $set: { words: Object.entries(WORDS[l.isoCode || l.code]).map(([en, text]) => ({ en, text })) } })
+  await db.collection('meta').updateOne({ _id: 'topup-3' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
 }
 async function masters() {
   const mark = await db.collection('meta').findOne({ _id: 'topup-masters' }); if (mark) return syncLists()

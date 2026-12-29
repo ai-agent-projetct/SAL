@@ -6,6 +6,8 @@ import { Fail, addDays, chat, cleanFields, create, get, link, may, now, num, rou
 import { chores } from './jobs.js'
 import { LINK, linkFor, trackCarrier } from './links.js'
 import { EXTRA } from './extras.js'
+import { NEWER, priceFor } from './more.js'
+import { guardRecord } from './access.js'
 import { MORE, keep, checkCredit, eCountryOf, guardStatus, payNow, reach, taxRules } from './features.js'
 
 const open = (k, d, message) => ({ open: `m/${k}/${d._id}`, message: message || `${d.display} created` })
@@ -56,7 +58,7 @@ const invoice = by => async (d, _, user) => {
 export async function invoiceFor(org, cs, by, d, user, extra = {}) {
   const term = org.paymentTerms ? await get('paymentTerm', org.paymentTerms.id) : null
   const gst = await taxRules(org, d.company), free = gst.gstTax === 'Zero-rated export'
-  const inv = await create('proforma', { customer: link(org), customerAddress: org.address, [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, dueDate: addDays(extra.date || today(), num(org.creditDays) || num(term?.days) || 30), currency: cs[0].currency, lines: cs.map(c => (free ? { ...LINE(c), tax: null } : LINE(c))), ...gst, ...extra }, user, { internal: true })
+  const inv = await create('proforma', { customer: link(org), customerAddress: org.address, [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, dueDate: addDays(extra.date || today(), num(org.creditDays) || num(term?.days) || num(await setting('defaultDueDays')) || 30), currency: cs[0].currency, lines: cs.map(c => (free ? { ...LINE(c), tax: null } : LINE(c))), ...gst, ...extra }, user, { internal: true })
   for (const c of cs) await update('charge', c._id, { proforma: link(inv) }, user, { internal: true })
   return inv
 }
@@ -169,7 +171,7 @@ async function askVendors(k, d, { vendors = [], validity }, user, charges) {
   for (const v of vendors) {
     const old = have.find(r => r.agent.id === v.id)
     if (old) await update('rateRequest', old._id, { state: 'Renegotiate' }, user, { internal: true })
-    else await create('rateRequest', { ...pick(d, 'transportMode', 'shipmentType', 'cargoType', 'originPort', 'destinationPort', 'currency'), agent: v, [k]: link(d), validity: validity || addDays(today(), 14), dueDate: d.estimatedPickup, requestedBy: { id: user._id, name: user.name }, charges: charges.map(c => ({ charge: c.charge, description: c.description, basis: c.basis, units: c.units, buy: 0, minAmount: 0 })) }, user, { internal: true })
+    else await create('rateRequest', { ...pick(d, 'transportMode', 'shipmentType', 'cargoType', 'originPort', 'destinationPort', 'currency'), agent: v, [k]: link(d), validity: validity || addDays(today(), num(await setting('rateValidDays')) || 14), dueDate: d.estimatedPickup, requestedBy: { id: user._id, name: user.name }, charges: charges.map(c => ({ charge: c.charge, description: c.description, basis: c.basis, units: c.units, buy: 0, minAmount: 0 })) }, user, { internal: true })
   }
   return { message: `Rate requested from ${vendors.length} vendor${vendors.length > 1 ? 's' : ''}` }
 }
@@ -278,10 +280,11 @@ const BASIC = {
     async publish(q, _, user) {
       if (!q.customer) throw new Fail('Set the customer first'); if (!q.charges?.length) throw new Fail('Add at least one charge first')
       if (q.approver && q.state !== 'Approved') throw new Fail(`${q.approver.name} must approve this quote first`)
+      const least = num(await setting('quoteMinMargin')); if (least > 0 && q.state !== 'Approved' && q.totals?.margin < least) throw new Fail(`The margin is ${q.totals.margin}%. Below ${least}% this quote must be approved first: use Send for Approval.`)
       await set('quote', q, user, { state: 'Sent' }, 'Published to customer (email simulated)'); return { message: 'Quote published (email simulated)' }
     },
     async accept(q, { signedBy, mode }, user) { if (q.expiryDate && q.expiryDate < today()) throw new Fail('This quote has expired. Revise it first.'); await set('quote', q, user, { ...(mode && chosen(q, mode)), state: 'Accepted', signedBy: signedBy || q.contactPerson || q.customer?.name, signedOn: now() }, 'Accepted by customer'); await wonBy(q, user)
-      if (q.salesAgent) await create('activity', { name: `Convert ${q.ref} to a ${q.quoteFor === 'Service Job' ? 'service job' : 'shipment'}`, type: 'To Do', assignedTo: q.salesAgent, dueDate: addDays(today(), 1), docLabel: q.ref, docModel: 'quote', docId: q._id }, user, { internal: true, quiet: true })
+      if (q.salesAgent && await setting('quoteFollowUp') !== 'No') await create('activity', { name: `Convert ${q.ref} to a ${q.quoteFor === 'Service Job' ? 'service job' : 'shipment'}`, type: 'To Do', assignedTo: q.salesAgent, dueDate: addDays(today(), 1), docLabel: q.ref, docModel: 'quote', docId: q._id }, user, { internal: true, quiet: true })
       return { message: 'Quote accepted. Convert it now, or the sales agent finds it in the Action Centre.' } },
     async markLost(q, { lostReason, reason }, user) { if (!lostReason) throw new Fail('Choose the reason it was lost'); await set('quote', q, user, { state: 'Rejected', lostReason, rejectReason: reason || null }, `Lost: ${lostReason}${reason ? `. ${reason}` : ''}`); return { message: 'Quote marked as lost' } },
     async roadQuote(q, _, user) { // the truck leg to the port of loading
@@ -294,9 +297,9 @@ const BASIC = {
     async supplementary(q, _, user) { return open('quote', await create('quote', copyQuote(q, { mainQuote: link(q), charges: [] }), user, { internal: true })) },
     fetchBuy: fetchTariff('buy'), fetchSell: fetchTariff('sell'),
     async fetchMaster(q, _, user) {
-      const all = (await col('chargeMaster').find().toArray()).filter(c => !c.mode || c.mode === q.transportMode), have = new Set((q.charges || []).map(c => c.charge?.id)), add = all.filter(c => !have.has(c._id))
+      const all = (await col('chargeMaster').find({ variantOf: null }).toArray()).filter(c => !c.mode || c.mode === q.transportMode), price = await priceFor(q.customer, q.company), have = new Set((q.charges || []).map(c => c.charge?.id)), add = all.filter(c => !have.has(c._id))
       if (!add.length) throw new Fail('Every matching charge is already on the quote')
-      await set('quote', q, user, { charges: [...(q.charges || []), ...add.map(c => ({ include: true, source: 'Charge Master', charge: link(c), description: c.name, basis: c.basis, units: unitsFor(q, c.basis), buy: c.buy, sell: c.sell }))] }, `${add.length} charges added from charge master`); return { message: `${add.length} charges added` }
+      await set('quote', q, user, { charges: [...(q.charges || []), ...add.map(c => { const units = unitsFor(q, c.basis); return { include: true, source: 'Charge Master', charge: link(c), description: c.salesText || c.name, basis: c.basis, units, buy: c.buy, sell: price(c, units) } })] }, `${add.length} charges added from charge master`); return { message: `${add.length} charges added` }
     },
     async detachCharges(q, _, user) { await set('quote', q, user, { charges: [] }, 'All charges detached'); return { message: 'All charges detached' } },
     async quoteCurrency(q, { currency, rate }, user) {
@@ -334,6 +337,7 @@ const BASIC = {
     async approveInvoice(d, _, user) { if (!d.lines?.length) throw new Fail('Add at least one charge line first'); await set('proforma', d, user, { state: 'Approved' }, 'Approved'); return { message: 'Approved. Create the invoice next.' } },
     async resetProforma(d, _, user) { if (d.paid) throw new Fail('This pro forma has payments'); await set('proforma', d, user, { state: 'To Approve' }, 'Reset to draft'); return { message: 'Pro forma can be edited again' } },
     async createInvoice(d, _, user) { const y = today().slice(0, 4), eCountry = await eCountryOf(d), invoiceNo = `INV/${y}/${String(await nextId(`ref:INV/${y}`)).padStart(5, '0')}`; await set('proforma', d, user, { state: 'Invoiced', invoiceNo, invoicedOn: today(), invoiced: true, eCountry }, `Tax invoice ${invoiceNo} created`); return { message: `Tax invoice ${invoiceNo} created` } },    async creditNote(d, { amount, reason }, user) {
+      if (!reason && await setting('creditNoteReason') === 'Yes') throw new Fail('Give a reason for the credit note')
       const a = await reversible('proforma', d, amount), n = await create('proforma', { ...pick(d, 'customer', 'customerAddress', 'house', 'master', 'job', 'quote', 'company', 'currency', 'salesAgent'), moveType: 'Credit Note', state: 'Invoiced', reversalOf: link(d), rounded: round(num(d.rounded) * a / d.total), dueDate: today(), lines: reversal(d, a) }, user, { internal: true }), used = Math.min(d.due, n.total)
       if (used > 0) for (const [x, other] of [[d, n], [n, d]]) await set('proforma', x, user, { payments: [...(x.payments || []), { date: today(), amount: used, reference: other.ref }] }, `${used} settled with ${other.ref}${reason ? `: ${reason}` : ''}`)
       return open('proforma', n)
@@ -344,6 +348,7 @@ const BASIC = {
   bill: {
     async post(d, _, user) { if (!d.lines?.length) throw new Fail('Add at least one line first'); if (!d.dueDate) throw new Fail('Set the due date first')
       if (d.moveType === 'Bill' && await setting('billNeedsFile') === 'Yes' && !await db.collection('files').countDocuments({ $or: [{ model: 'bill', id: d._id }, ...(d.billRequest ? [{ model: 'vendorBillRequest', id: d.billRequest.id }] : [])] })) throw new Fail('Attach the vendor invoice first: use the paper clip beside the messages')
+      if (d.moveType === 'Bill' && d.reference && await setting('uniqueBillRef') !== 'No') { const twin = await col('bill').findOne({ _id: { $ne: d._id }, moveType: 'Bill', 'vendor.id': d.vendor?.id, reference: d.reference, state: { $in: ['Posted', 'Paid'] } }); if (twin) throw new Fail(`${d.vendor.name} already sent bill ${d.reference}: see ${twin.ref}`, 409) }
       await set('bill', d, user, { state: 'Posted' }, 'Posted'); return { message: 'Bill posted' } },
     payment: payNow('bill'),
     async debitNote(d, { amount, reason }, user) {
@@ -394,27 +399,22 @@ const BASIC = {
       await set('mapping', d, user, { state: 'Scanned', rowCount: body.length, columns: head.map(s => old.get(s) || { source: s, field: fields.find(f => [f.key, f.label].some(x => norm(x) === norm(s)))?.key || '' }) }, `${body.length} rows scanned`)
       await col('mapping').updateOne({ _id: d._id }, { $set: { data: { head, body } } }); return { message: `${body.length} rows found. Check the column mapping, then run the operation.` }
     },
-    async runImport(d, _, user) {
-      const { head, body } = d.data || {}; if (!body) throw new Fail('Scan a file first')
-      const res = await importRows(d.model, body.map(r => Object.fromEntries((d.columns || []).filter(c => c.field).map(c => [c.field, r[head.indexOf(c.source)] || c.defaultValue]))), user)
-      const run = await create('etlRun', { name: `${d.name} run`, mapping: link(d), model: d.model, created: res.created, failed: res.errors.length, errors: res.errors.join('\n') }, user, { internal: true })
-      await set('mapping', d, user, { state: 'Imported' }, `${res.created} records imported`); return open('etlRun', run, `${res.created} imported, ${res.errors.length} failed`)
-    },
   },
 }
-// The extra buttons live in features.js and extras.js; the last one wins.
-export const ACTIONS = Object.fromEntries([...new Set([BASIC, MORE, EXTRA].flatMap(Object.keys))].map(k => [k, { ...BASIC[k], ...MORE[k], ...EXTRA[k] }]))
+// The extra buttons live in features.js, extras.js and more.js; the last one wins.
+export const ACTIONS = Object.fromEntries([...new Set([BASIC, MORE, EXTRA, NEWER].flatMap(Object.keys))].map(k => [k, { ...BASIC[k], ...MORE[k], ...EXTRA[k], ...NEWER[k] }]))
 // The customer took one transport mode of a multimodal offer: only its charges stay, and the shipment will use it.
 function chosen(q, mode) {
   if (!q.multimodalShipment || !q.modeAmounts?.some(m => m.mode === mode)) throw new Fail('That transport mode is not part of this quote')
   const leg = (q.modes || []).find(m => m.transportMode === mode) || {}, same = mode === q.transportMode
   return { acceptedMode: mode, transportMode: mode, cargoType: leg.cargoType || (same ? q.cargoType : { SEA: 'FCL', AIR: 'LSE', ROA: 'FTL', COU: 'CR' }[mode] || null), ...Object.fromEntries(['shipmentType', 'originPort', 'destinationPort'].filter(f => leg[f]).map(f => [f, leg[f]])), ...(!same && { carrier: null }), charges: q.charges.map(c => ({ ...c, include: c.include !== false && (c.legMode || q.transportMode) === mode, legMode: c.legMode || q.transportMode })) }
 }
-function approver(q, user) { if (!may(user, 'Approve any quote') && q.approver?.id !== user._id) throw new Fail('Only the quote approver or an administrator can do this', 403) }
+function approver(q, user) { if (!may(user, 'Approve any quote') && !(q.quoteFor !== 'Service Job' && may(user, 'Approve freight quotes')) && q.approver?.id !== user._id) throw new Fail('Only the quote approver or an administrator can do this', 403) }
 export async function release(k, d, user) { for (const c of await col('charge').find({ [k + '.id']: d._id }).toArray()) await update('charge', c._id, { [k]: null }, user, { internal: true }) }
 
 // Values arrive as text: linked records are matched by name, code or reference.
-export async function importRows(k, rows, user) {
+export async function findRel(f, v) { const hit = await col(f.opt).findOne({ $or: [{ name: v }, { code: v }, { ref: v }, { display: v }] }); if (!hit) throw new Fail(`${f.label} "${v}" not found`); return link(hit) }
+export async function importRows(k, rows, user, made = () => {}) { // made gets every new record
   const m = MODELS[k], errors = [], records = []; let created = 0, updated = 0
   for (const [i, r] of rows.entries()) {
     try {
@@ -422,12 +422,12 @@ export async function importRows(k, rows, user) {
       for (const [key, v] of Object.entries(r)) {
         const f = Object.hasOwn(m.fields, key) && m.fields[key]; if (!f || v === '' || v === undefined) continue
         if (f.type !== 'rel') { body[key] = v; continue }
-        const hit = await col(f.opt).findOne({ $or: [{ name: v }, { code: v }, { ref: v }, { display: v }] }); if (!hit) throw new Fail(`${f.label} "${v}" not found`); body[key] = link(hit)
+        body[key] = await findRel(f, v)
       }
       if (r.ref && m.prefix) { // a Reference column updates that record instead of adding one
-        const d = await col(k).findOne({ ref: r.ref }); if (!d) throw new Fail(`Reference "${r.ref}" not found`)
+        const d = await col(k).findOne({ ref: r.ref }); if (!d) throw new Fail(`Reference "${r.ref}" not found`); await guardRecord(user || {}, k, d._id)
         await update(k, d._id, body, user, { note: 'Bulk update from Excel' }); updated++; records.push(r.ref)
-      } else { await create(k, body, user); created++ }
+      } else { made(await create(k, body, user)); created++ }
     } catch (e) { if (!e.status) throw e; errors.push(`Row ${i + 1}: ${e.message}`) }
   }
   return { created, updated, errors, records }

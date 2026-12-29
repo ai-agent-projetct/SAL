@@ -41,6 +41,9 @@ To use your own MongoDB or Atlas, set `MONGO_URL` in `.env`. See `.env.example` 
 - `server/actions.js`: what each button does
 - `server/features.js`: status rules, credit, payments, tax rules, warehouse, trips, e-documents
 - `server/extras.js`: assets, cheques, transfers, refunds, shared charges
+- `server/more.js`: import undo, Word reports, price lists, variants, card reservations, reversing entries, languages
+- `server/docx.js`: reads and writes Word files; `server/access.js`: what groups allow
+- `shared/lang.js`: the built-in Arabic and German texts
 - `server/topup.js`: adds the lists and examples of newer versions to an existing database, once
 - `server/portal.js`: customer and vendor portal
 - `server/jobs.js`: report schedules and webhooks
@@ -51,7 +54,7 @@ To use your own MongoDB or Atlas, set `MONGO_URL` in `.env`. See `.env.example` 
 
 ## Settings that change the rules
 
-Accounting, Settings: `creditCheck`, `billNeedsFile`, `wipAccounting` (Yes or No) and `passwordDays`.
+Accounting, Settings lists all 24, grouped by area, each with what it does. Examples: `creditCheck`, `quoteMinMargin`, `bookingNeedsQuote`, `billNeedsFile`, `defaultDueDays`, `portalPay`, `sessionDays`, `dateFormat`. The program refuses values it cannot use.
 
 ## Connections
 
@@ -82,6 +85,9 @@ Set `PUBLIC_URL` to the address customers use, so the payment page sends them ba
 - Tax rules cover the common cases. Have an accountant check them before real use.
 - Scans and photos are read on this computer, in English and other Latin letters, up to 5 pages. Compare every number with the original.
 - No native mobile app. The audit log and password rules are not an ISO or GDPR certification.
+- Word reports are saved as .docx. Use Word to turn one into a PDF. The built-in prints can be saved as PDF in the browser.
+- Arabic and German cover the menus, the main buttons, common fields and statuses. Other texts stay English until you translate them on the language record. Messages from the server, printed documents and the portal are in English.
+- Capture and void work with the dummy card only. With Stripe, a payment is always taken at once.
 - Python code in taxes and import templates is left out on purpose: code typed into a form would run on the server.
 - The serial number page shows a preview, but record numbers follow the fixed formats in `shared/schema.js`.
 - Bank matching is a mark on the payment. Bank statements are not imported.

@@ -7,7 +7,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "seed": "node server/seed.js --reset",
-    "test": "node server/test.js && node server/test-features.js && node server/test-gaps.js && node server/test-links.js"
+    "test": "node server/test.js && node server/test-features.js && node server/test-gaps.js && node server/test-links.js && node server/test-more.js"
   },
   "dependencies": {
     "@fontsource/barlow": "^6.0.1",
