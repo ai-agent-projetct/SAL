@@ -48,7 +48,7 @@ export function Route({ d, big }) {
 // ---------- fields ----------
 export function RelPicker({ f, value, onChange, id, multi }) {
   const { user, fail } = useApp(), [q, setQ] = useState(null), [rows, setRows] = useState([]), [i, setI] = useState(0), box = useRef(), list = useId()
-  const m = MODELS[f.opt], canAdd = q?.trim() && canWrite(user.role, f.opt) && m.required.length === 1 && m.required[0] === 'name' && !rows.some(r => r.name.toLowerCase() === q.trim().toLowerCase())
+  const m = MODELS[f.opt], canAdd = q?.trim() && canWrite(user.role, f.opt, user.rights) && m.required.length === 1 && m.required[0] === 'name' && !rows.some(r => r.name.toLowerCase() === q.trim().toLowerCase())
   useEffect(() => { if (q === null) return; let on = true; const t = setTimeout(() => api(`names/${f.opt}?q=${encodeURIComponent(q)}`).then(r => { if (on) { setRows(r); setI(0) } }, fail), 150); return () => { on = false; clearTimeout(t) } }, [q])
   const pick = r => { setQ(null); if (r) onChange(multi ? [...(value || []).filter(v => v.id !== r.id), r] : r) }
   const add = async () => { try { const d = await api('m/' + f.opt, { name: q.trim(), ...(f.opt === 'org' ? { partyTypes: [/vendor|creditor|transporter|carrier/i.test(f.key) ? 'Vendor' : 'Customer'] } : {}) }); pick({ id: d._id, name: d.display }) } catch (e) { fail(e) } }
@@ -90,7 +90,7 @@ export function Input({ f, value, onChange, id, states, bare }) {
     case 'radio': return <div className="radios" role="radiogroup" aria-label={f.label}>{listEntries(f.opt).map(([k, l]) => <label key={k}><input type="radio" name={id || f.key} checked={value === k} onChange={() => onChange(k)} />{l}</label>)}</div>
     case 'rel': return <RelPicker {...{ f, value, onChange, id }} />; case 'rels': return <RelPicker multi {...{ f, value, onChange, id }} />; case 'tags': return <Tags {...{ f, value, onChange, id }} />
     case 'area': return <textarea rows={2} {...p} />; case 'email': return <input type="email" {...p} />; case 'password': return <input type="password" autoComplete="new-password" minLength={8} {...p} />
-    case 'csv': return <><input type="file" accept=".csv,text/csv" aria-label="Choose a CSV file" onChange={async e => { const x = e.target.files[0]; if (x) onChange(await x.text()) }} /><textarea rows={7} className="mono" {...p} placeholder={'Name,Email,Country'} /></>
+    case 'csv': return <><input type="file" accept=".csv,text/csv" aria-label="Choose a CSV file" onChange={async e => { const x = e.target.files[0]; if (x) { f.onFile?.(x.name); onChange(await x.text()) } }} /><textarea rows={7} className="mono" {...p} placeholder={'Name,Email,Country'} /></>
     default: return f.opt && LISTS[f.opt] ? <Suggest {...{ f, value, p }} /> : <input type="text" {...p} />
   }
 }

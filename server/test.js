@@ -118,6 +118,6 @@ await ok('input is checked', async () => {
 })
 await ok('CSV mapping imports and reports bad rows', async () => {
   const m = await create('mapping', { name: 'T', model: 'org' }, admin); await act('mapping', m, 'scan', { csv: 'Name,Email,Country\nFig Events,fig@example.com,India\nBad,nope,India' }); const run = await get('etlRun', idOf(await act('mapping', m, 'runImport'))); assert.deepEqual([run.created, run.failed], [1, 1]); assert.match(run.errors, /Row 2: Email/)
-  const h = await col('house').findOne(); assert.deepEqual(await importRows('house', [{ ref: h.ref, customerRef: 'PO-9' }, { ref: 'nope' }], ops), { created: 0, updated: 1, errors: ['Row 2: Reference "nope" not found'] }); assert.equal((await get('house', h._id)).customerRef, 'PO-9')
+  const h = await col('house').findOne(); assert.deepEqual(await importRows('house', [{ ref: h.ref, customerRef: 'PO-9' }, { ref: 'nope' }], ops), { created: 0, updated: 1, errors: ['Row 2: Reference "nope" not found'], records: [h.ref] }); assert.equal((await get('house', h._id)).customerRef, 'PO-9')
 })
 console.log(n, 'checks passed'); await db.dropDatabase(); await close(); process.exit()

@@ -280,7 +280,7 @@ const BASIC = {
       if (q.approver && q.state !== 'Approved') throw new Fail(`${q.approver.name} must approve this quote first`)
       await set('quote', q, user, { state: 'Sent' }, 'Published to customer (email simulated)'); return { message: 'Quote published (email simulated)' }
     },
-    async accept(q, { signedBy }, user) { if (q.expiryDate && q.expiryDate < today()) throw new Fail('This quote has expired. Revise it first.'); await set('quote', q, user, { state: 'Accepted', signedBy: signedBy || q.contactPerson || q.customer?.name, signedOn: now() }, 'Accepted by customer'); await wonBy(q, user)
+    async accept(q, { signedBy, mode }, user) { if (q.expiryDate && q.expiryDate < today()) throw new Fail('This quote has expired. Revise it first.'); await set('quote', q, user, { ...(mode && chosen(q, mode)), state: 'Accepted', signedBy: signedBy || q.contactPerson || q.customer?.name, signedOn: now() }, 'Accepted by customer'); await wonBy(q, user)
       if (q.salesAgent) await create('activity', { name: `Convert ${q.ref} to a ${q.quoteFor === 'Service Job' ? 'service job' : 'shipment'}`, type: 'To Do', assignedTo: q.salesAgent, dueDate: addDays(today(), 1), docLabel: q.ref, docModel: 'quote', docId: q._id }, user, { internal: true, quiet: true })
       return { message: 'Quote accepted. Convert it now, or the sales agent finds it in the Action Centre.' } },
     async markLost(q, { lostReason, reason }, user) { if (!lostReason) throw new Fail('Choose the reason it was lost'); await set('quote', q, user, { state: 'Rejected', lostReason, rejectReason: reason || null }, `Lost: ${lostReason}${reason ? `. ${reason}` : ''}`); return { message: 'Quote marked as lost' } },
@@ -328,13 +328,13 @@ const BASIC = {
     },
     async rejectBill(r, { reason }, user) { if (!reason) throw new Fail('Give a reason'); await set('vendorBillRequest', r, user, { state: 'Vendor Bill Rejected', rejectReason: reason, reviewedBy: { id: user._id, name: user.name }, reviewedOn: now(), bills: r.bills.map((x, i, a) => (i === a.length - 1 ? { ...x, state: 'Rejected' } : x)) }); return { message: 'Vendor bill rejected' } },
   },
-  org: { async sendOnboarding(d, _, user) { if (!d.email) throw new Fail('Add an email address first'); await set('org', d, user, { state: 'Onboarding Form Sent' }, `Onboarding form sent to ${d.email} (email simulated)`); return { message: 'Onboarding form sent (email simulated)' } }, receiveOnboarding: move('org', 'Onboarding Form Received', 'Onboarding form received') },
+  org: { async sendOnboarding(d, _, user) { if (!d.email) throw new Fail('Add an email address first'); await set('org', d, user, { state: 'Onboarding Form Sent', onboardingSent: num(d.onboardingSent) + 1 }, `Onboarding form sent to ${d.email} (email simulated)`); return { message: 'Onboarding form sent (email simulated)' } }, receiveOnboarding: move('org', 'Onboarding Form Received', 'Onboarding form received') },
   proforma: {
     async sendInvoice(d, _, user) { await set('proforma', d, user, { sentOn: now(), ...(d.state === 'Approved' ? { state: 'Sent' } : {}) }, 'Sent by email (simulated)'); return { message: 'Sent to the customer (email simulated)' } },
     async approveInvoice(d, _, user) { if (!d.lines?.length) throw new Fail('Add at least one charge line first'); await set('proforma', d, user, { state: 'Approved' }, 'Approved'); return { message: 'Approved. Create the invoice next.' } },
     async resetProforma(d, _, user) { if (d.paid) throw new Fail('This pro forma has payments'); await set('proforma', d, user, { state: 'To Approve' }, 'Reset to draft'); return { message: 'Pro forma can be edited again' } },
     async createInvoice(d, _, user) { const y = today().slice(0, 4), eCountry = await eCountryOf(d), invoiceNo = `INV/${y}/${String(await nextId(`ref:INV/${y}`)).padStart(5, '0')}`; await set('proforma', d, user, { state: 'Invoiced', invoiceNo, invoicedOn: today(), invoiced: true, eCountry }, `Tax invoice ${invoiceNo} created`); return { message: `Tax invoice ${invoiceNo} created` } },    async creditNote(d, { amount, reason }, user) {
-      const a = await reversible('proforma', d, amount), n = await create('proforma', { ...pick(d, 'customer', 'customerAddress', 'house', 'master', 'job', 'quote', 'company', 'currency', 'salesAgent'), moveType: 'Credit Note', state: 'Invoiced', reversalOf: link(d), dueDate: today(), lines: reversal(d, a) }, user, { internal: true }), used = Math.min(d.due, n.total)
+      const a = await reversible('proforma', d, amount), n = await create('proforma', { ...pick(d, 'customer', 'customerAddress', 'house', 'master', 'job', 'quote', 'company', 'currency', 'salesAgent'), moveType: 'Credit Note', state: 'Invoiced', reversalOf: link(d), rounded: round(num(d.rounded) * a / d.total), dueDate: today(), lines: reversal(d, a) }, user, { internal: true }), used = Math.min(d.due, n.total)
       if (used > 0) for (const [x, other] of [[d, n], [n, d]]) await set('proforma', x, user, { payments: [...(x.payments || []), { date: today(), amount: used, reference: other.ref }] }, `${used} settled with ${other.ref}${reason ? `: ${reason}` : ''}`)
       return open('proforma', n)
     }, payment: payNow('proforma'),
@@ -348,7 +348,7 @@ const BASIC = {
     payment: payNow('bill'),
     async debitNote(d, { amount, reason }, user) {
       const a = await reversible('bill', d, amount)
-      return open('bill', await create('bill', { ...pick(d, 'vendor', 'vendorAddress', 'house', 'master', 'job', 'chargeFrom', 'company', 'currency'), moveType: 'Debit Note', state: 'Posted', reversalOf: link(d), reference: reason, dueDate: today(), lines: reversal(d, a) }, user, { internal: true }))
+      return open('bill', await create('bill', { ...pick(d, 'vendor', 'vendorAddress', 'house', 'master', 'job', 'chargeFrom', 'company', 'currency'), moveType: 'Debit Note', state: 'Posted', reversalOf: link(d), rounded: round(num(d.rounded) * a / d.total), reference: reason, dueDate: today(), lines: reversal(d, a) }, user, { internal: true }))
     },
     async allocate(d, _, user) {
       let due = d.due, n = 0; const payments = [...(d.payments || [])]
@@ -404,12 +404,18 @@ const BASIC = {
 }
 // The extra buttons live in features.js and extras.js; the last one wins.
 export const ACTIONS = Object.fromEntries([...new Set([BASIC, MORE, EXTRA].flatMap(Object.keys))].map(k => [k, { ...BASIC[k], ...MORE[k], ...EXTRA[k] }]))
+// The customer took one transport mode of a multimodal offer: only its charges stay, and the shipment will use it.
+function chosen(q, mode) {
+  if (!q.multimodalShipment || !q.modeAmounts?.some(m => m.mode === mode)) throw new Fail('That transport mode is not part of this quote')
+  const leg = (q.modes || []).find(m => m.transportMode === mode) || {}, same = mode === q.transportMode
+  return { acceptedMode: mode, transportMode: mode, cargoType: leg.cargoType || (same ? q.cargoType : { SEA: 'FCL', AIR: 'LSE', ROA: 'FTL', COU: 'CR' }[mode] || null), ...Object.fromEntries(['shipmentType', 'originPort', 'destinationPort'].filter(f => leg[f]).map(f => [f, leg[f]])), ...(!same && { carrier: null }), charges: q.charges.map(c => ({ ...c, include: c.include !== false && (c.legMode || q.transportMode) === mode, legMode: c.legMode || q.transportMode })) }
+}
 function approver(q, user) { if (!may(user, 'Approve any quote') && q.approver?.id !== user._id) throw new Fail('Only the quote approver or an administrator can do this', 403) }
 export async function release(k, d, user) { for (const c of await col('charge').find({ [k + '.id']: d._id }).toArray()) await update('charge', c._id, { [k]: null }, user, { internal: true }) }
 
 // Values arrive as text: linked records are matched by name, code or reference.
 export async function importRows(k, rows, user) {
-  const m = MODELS[k], errors = []; let created = 0, updated = 0
+  const m = MODELS[k], errors = [], records = []; let created = 0, updated = 0
   for (const [i, r] of rows.entries()) {
     try {
       const body = {}
@@ -420,11 +426,11 @@ export async function importRows(k, rows, user) {
       }
       if (r.ref && m.prefix) { // a Reference column updates that record instead of adding one
         const d = await col(k).findOne({ ref: r.ref }); if (!d) throw new Fail(`Reference "${r.ref}" not found`)
-        await update(k, d._id, body, user, { note: 'Bulk update from Excel' }); updated++
+        await update(k, d._id, body, user, { note: 'Bulk update from Excel' }); updated++; records.push(r.ref)
       } else { await create(k, body, user); created++ }
     } catch (e) { if (!e.status) throw e; errors.push(`Row ${i + 1}: ${e.message}`) }
   }
-  return { created, updated, errors }
+  return { created, updated, errors, records }
 }
 // ponytail: one queue for all actions, so a double click cannot invoice or pay twice. Use per-record locks if several servers share one database.
 let queue = Promise.resolve()

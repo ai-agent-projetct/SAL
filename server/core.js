@@ -1,3 +1,4 @@
+import { inWords } from '../shared/words.js'
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { col, db, nextId } from './db.js'
 import { BOOKED, DIVISOR, LINK, LOCKED, MASTER_LIST, MEASURE, PORTAL_ROLES, UNITS, applyLists, defaultsFor, MODELS, SYSTEM, fieldOf, listEntries, visible } from '../shared/schema.js'
@@ -123,7 +124,15 @@ async function resolveRels(m, doc) { // take names from the database, never from
 }
 
 // ---------- derived values ----------
+async function roundingOf(rule, exact) {
+  const r = rule && await col('cashRounding').findOne({ _id: rule.id }), p = num(r?.precision); if (!(p > 0)) return 0
+  const n = exact / p; return round((r.way === 'Up' ? Math.ceil(n - 1e-9) : r.way === 'Down' ? Math.floor(n + 1e-9) : Math.round(n + 1e-9)) * p - exact)
+}
 async function compute(k, d, old) {
+  if (k === 'cashRounding' && !(num(d.precision) > 0)) throw new Fail('The rounding precision must be above zero, for example 0.05')
+  if (k === 'serialNumber') d.preview = `${(d.prefix || '').replace('{y}', today().slice(0, 4)).replace('{m}', today().slice(5, 7))}${String(num(d.next) || 1).padStart(num(d.size), '0')}`
+  if (k === 'payment') d.words = inWords(d.amount, d.currency?.name)
+  if (k === 'org') d.sameVat = d.vat ? (await col('org').find({ vat: d.vat, _id: { $ne: d._id } }, { projection: { name: 1 } }).limit(5).toArray()).map(o => o.name).join(', ') || null : null // as of the last save
   if (k === 'asset') await computeAsset(d, old)
   if (k === 'charge') { if (d.units === null || d.units === undefined) { const by = ['house', 'master', 'job'].find(p => d[p]); d.units = by && d.basis ? unitsFor(await col(by).findOne({ _id: d[by].id }) || {}, d.basis) : 1 } d.exRate ||= 1; d.amount = round(num(d.units) * num(d.rate) * d.exRate); d.description ||= d.charge?.name || 'Charge'; d.houseMaster = d.house ? (await col('house').findOne({ _id: d.house.id }, { projection: { master: 1 } }))?.master ?? null : null }
   if (k === 'quote') {
@@ -144,14 +153,15 @@ async function compute(k, d, old) {
   }
   if (k === 'target') d.name ||= [d.agent?.name, d.from?.slice(0, 7), d.to?.slice(0, 7)].filter(Boolean).join(' ')
   if (d.termsTemplate && !d.termsText) d.termsText = (await col('invoiceTerm').findOne({ _id: d.termsTemplate.id }))?.text ?? null
-  if (k === 'rateRequest') { for (const c of d.charges || []) c.amount = round(Math.max(num(c.units) * num(c.buy), num(c.minAmount))); d.total = total(d.charges, c => c.amount) }
+  if (k === 'rateRequest') { for (const c of d.charges || []) c.amount = round(Math.max(num(c.units) * num(c.buy), num(c.minAmount))); d.total = total(d.charges, c => c.amount); d.words = inWords(d.total, d.currency?.name) }
   if (k === 'proforma' || k === 'bill') {
     const ids = [...new Set((d.lines || []).map(l => l.tax?.id).filter(Boolean))]
     const taxes = new Map((await col('tax').find({ _id: { $in: ids } }).toArray()).map(t => [t._id, t])), kids = [...taxes.values()].flatMap(t => (t.method === 'Group' ? t.children || [] : [])).map(c => c.id).filter(id => !taxes.has(id)); let tax = 0
     if (kids.length) for (const t of await col('tax').find({ _id: { $in: kids } }).toArray()) taxes.set(t._id, t)
-    for (const l of d.lines || []) { l.exRate ||= 1; l.qty ??= 1; const r = taxOf(taxes.get(l.tax?.id), round(num(l.qty) * num(l.price) * l.exRate * (1 - Math.min(100, Math.max(0, num(l.disc))) / 100)), num(l.qty) * l.exRate, taxes); l.subtotal = r.net; tax += r.tax }
+    for (const l of d.lines || []) { l.exRate ||= 1; l.qty ??= 1; const r = taxOf(taxes.get(l.tax?.id), round(num(l.qty) * num(l.price) * l.exRate * (1 - Math.min(100, Math.max(0, num(l.disc))) / 100)), num(l.qty) * l.exRate, taxes); l.subtotal = r.net; l.taxAmt = r.tax; tax += r.tax }
     d.untaxed = total(d.lines, l => l.subtotal); d.taxTotal = round(tax)
-    d.total = round(d.untaxed + d.taxTotal); d.paid = total(d.payments, p => p.amount)
+    const exact = round(d.untaxed + d.taxTotal); if (!old?.booked && !d.reversalOf) d.rounded = await roundingOf(d.cashRounding, exact) // a booked document keeps the rounding it was booked with
+    d.total = round(exact + num(d.rounded)); d.paid = total(d.payments, p => p.amount)
     if (k === 'bill') d.tdsTotal = round(d.untaxed * num(d.tdsRate) / 100)
     d.due = round(d.total - d.paid - num(d.tdsTotal))
     if (d.gstTax) { d.igst = d.gstTax === 'IGST' ? d.taxTotal : 0; d.cgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal / 2) : 0; d.sgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal - d.cgst) : 0 }
@@ -359,7 +369,7 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
     and.push({ [path(f, field)]: OPS[op](v) })
   }
   for (const [k, v] of Object.entries(domain)) {
-    const base = k.replace(/\.id$/, ''), f = fieldOf(m, base)
+    const base = k.replace(/\.id$/, ''), [line, c] = base.split('.'), f = fieldOf(m, base) || (m.lines[line]?.cols || []).find(x => x.key === c)
     if (!f || v === Object(v)) throw new Fail('Unknown filter')
     and.push({ [k]: v })
   }

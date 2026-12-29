@@ -3,7 +3,7 @@ import { Binary, ObjectId } from 'mongodb'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { HIDDEN, LISTS, MASTER_LIST, MODELS, PORTAL_ROLES, PRIVATE, canWrite } from '../shared/schema.js'
+import { HIDDEN, LISTS, MASTER_LIST, MODELS, PORTAL_ROLES, PRIVATE, WRITE, canWrite } from '../shared/schema.js'
 import { close, col, connect, db } from './db.js'
 import { Fail, addDays, audit, chat, clean, create, get, hash, link, model, now, num, remove, search, setting, today, update, verify } from './core.js'
 import { chargeListAction, importRows, runAction } from './actions.js'
@@ -68,8 +68,8 @@ app.get('/api/me', async (req, res) => {
   res.json({ user: req.user, years, companies, activities, messages, ...lists() })
 })
 
-const readable = (req, k) => { model(k); if (PRIVATE.includes(k) && (req.user.api || req.user.role !== 'Administrator')) throw new Fail(`Only administrators can open ${k === 'user' ? 'user accounts' : MODELS[k].label.toLowerCase()}`, 403) }
-const writable = (req, k) => { readable(req, k); if (!canWrite(req.user.role, k)) throw new Fail(`Your access group (${req.user.role}) can view ${MODELS[k].label} but not change it`, 403) }
+const readable = (req, k) => { model(k); if (PRIVATE.includes(k) && !(k === 'auditLog' && !req.user.api && WRITE[req.user.role] && req.user.rights?.includes('Read audit log')) && (req.user.api || req.user.role !== 'Administrator')) throw new Fail(`Only administrators can open ${k === 'user' ? 'user accounts' : MODELS[k].label.toLowerCase()}`, 403) }
+const writable = (req, k) => { readable(req, k); if (!canWrite(req.user.role, k, req.user.rights)) throw new Fail(`Your access group (${req.user.role}) can view ${MODELS[k].label} but not change it`, 403) }
 const creatable = (req, k) => { writable(req, k); if (MODELS[k].noCreate) throw new Fail(`${MODELS[k].label} are created from other documents`, 409) }
 const ids = b => { const a = (Array.isArray(b?.ids) ? b.ids : []).map(Number).filter(Number.isInteger); if (!a.length || a.length > 500) throw new Fail('Select between 1 and 500 records'); return a }
 const each = async (list, fn) => { const errors = []; let done = 0; for (const id of list) try { await fn(id); done++ } catch (e) { if (!e.status) throw e; errors.push(e.message) } return { done, errors } }
@@ -81,11 +81,11 @@ app.post('/api/m/:k/bulk', async (req, res) => {
   const { k } = req.params, m = model(k), { field, value } = req.body || {}, f = Object.hasOwn(m.fields, field) && m.fields[field]
   writable(req, k); if (!f || m.readonly.includes(field) || f.type === 'password') throw new Fail('That field cannot be updated in bulk')
   const list = ids(req.body), r = await each(list, id => update(k, id, clean(m, { [field]: value }), req.user, { note: 'Bulk update' }))
-  await create('bulkUpdate', { name: `${m.label}: ${f.label}`, model: m.label, field: f.label, value: String(value?.name ?? value ?? ''), count: r.done, source: 'Manual', user: link({ ...req.user, display: req.user.name }) }, req.user, { internal: true }); res.json(r)
+  await create('bulkUpdate', { name: `${m.label}: ${f.label}`, model: m.label, field: f.label, value: String(value?.name ?? value ?? ''), count: r.done, records: (await col(k).find({ _id: { $in: list } }, { projection: { display: 1 } }).limit(200).toArray()).map(d => d.display).join(', '), source: 'Manual', user: link({ ...req.user, display: req.user.name }) }, req.user, { internal: true }); res.json(r)
 })
 app.post('/api/m/:k/delete', async (req, res) => { writable(req, req.params.k); res.json(await each(ids(req.body), id => remove(req.params.k, id, req.user))) })
 app.post('/api/m/:k/import', async (req, res) => { creatable(req, req.params.k); const rows = req.body?.rows; if (!Array.isArray(rows) || !rows.length || rows.length > 5000) throw new Fail('Import between 1 and 5000 rows'); const r = await importRows(req.params.k, rows, req.user), m = MODELS[req.params.k]
-  if (r.updated) await create('bulkUpdate', { name: `${m.label}: file import`, model: m.label, field: 'Several', source: 'Excel', count: r.updated, user: link({ ...req.user, display: req.user.name }) }, req.user, { internal: true }); res.json(r) })
+  if (r.updated) await create('bulkUpdate', { name: `${m.label}: file import`, model: m.label, field: 'Several', source: 'Excel', fileName: String(req.body.file || '').slice(0, 200), newLines: r.created, records: r.records.slice(0, 200).join(', '), count: r.updated, user: link({ ...req.user, display: req.user.name }) }, req.user, { internal: true }); res.json(r) })
 app.post('/api/m/:k', async (req, res) => { creatable(req, req.params.k); res.status(201).json(await create(req.params.k, req.body || {}, req.user)) })
 app.get('/api/m/:k/:id', async (req, res) => {
   const { k, id } = req.params; readable(req, k)
@@ -95,7 +95,7 @@ app.get('/api/m/:k/:id', async (req, res) => {
     if (!s.sum) return { count: await col(s.model).countDocuments(where) }
     const [r] = await col(s.model).aggregate([{ $match: where }, { $group: { _id: null, sum: { $sum: '$' + s.sum }, count: { $sum: 1 } } }]).toArray(); return { count: r?.count || 0, sum: r?.sum || 0 }
   }))
-  res.json({ doc, smart, writable: canWrite(req.user.role, k) })
+  res.json({ doc, smart, writable: canWrite(req.user.role, k, req.user.rights) })
 })
 app.put('/api/m/:k/:id', async (req, res) => { writable(req, req.params.k); await update(req.params.k, req.params.id, req.body || {}, req.user); res.json({ ok: true }) })
 app.delete('/api/m/:k/:id', async (req, res) => { writable(req, req.params.k); await remove(req.params.k, req.params.id, req.user); res.json({ ok: true }) })

@@ -5,6 +5,10 @@ import { close, col, connect, db } from './db.js'
 import { addDays, addMonths, create, get, link, spread, taxOf, today, update } from './core.js'
 import { runAction } from './actions.js'
 import { journal, report } from './reports.js'
+import { inWords } from '../shared/words.js'
+import { canWrite } from '../shared/schema.js'
+import { autoPost, readRates } from './extras.js'
+import { importRows } from './actions.js'
 import { indexes, seed } from './seed.js'
 import { topUp } from './topup.js'
 
@@ -76,4 +80,33 @@ await ok('containers, schedules, tariffs and targets', async () => {
   const t = await create('sellTariff', { name: 'Test', transportMode: 'SEA' }, admin); await act('sellTariff', t, 'fetchCharges'); assert.ok((await get('sellTariff', t._id)).charges.length > 3); await act('sellTariff', t, 'clearCharges'); assert.equal((await get('sellTariff', t._id)).charges.length, 0)
   const g = await col('target').findOne({ 'months.0': { $exists: true } }); if (g) { const was = g.months.map(m => m.value); await act('target', g, 'recompute'); assert.deepEqual((await get('target', g._id)).months.map(m => m.value), was) }
 })
-console.log(`${n} of 10 checks passed`); assert.ok(await account('1500')); await close(); process.exit()
+await ok('amounts in words and extra rights', () => {
+  for (const [a, w] of [[1205.5, 'USD One thousand two hundred five and 50/100'], [0, 'USD Zero and 00/100'], [21, 'USD Twenty-one and 00/100'], [1e6, 'USD One million and 00/100'], [0.999, 'USD One and 00/100'], [-3, 'USD Minus three and 00/100'], [999999.99, 'USD Nine hundred ninety-nine thousand nine hundred ninety-nine and 99/100']]) assert.equal(inWords(a, 'USD'), w)
+  assert.ok(!canWrite('Sales', 'sellTariff')); assert.ok(canWrite('Sales', 'sellTariff', ['Manage pricing'])); assert.ok(!canWrite('Sales', 'user', ['Manage pricing'])); assert.ok(!canWrite('Customer', 'sellTariff', ['Manage pricing']))
+})
+await ok('cash rounding and taxes with their own account', async () => {
+  const five = await create('cashRounding', { name: 'Five cents', precision: 0.05, way: 'Nearest' }, admin), acc = await create('account', { code: '2150', name: 'City Tax', accType: 'Liability' }, admin), back = await create('account', { code: '2151', name: 'City Tax Refunds', accType: 'Liability' }, admin), tax = await create('tax', { name: 'City 7', rate: 7, active: true, account: acc._id, refundAccount: back._id }, admin)
+  await assert.rejects(create('cashRounding', { name: 'x', precision: 0, way: 'Up' }, admin), /above zero/); const general = await bal('2100')
+  const d = await invoice(0, { cashRounding: five._id, lines: [{ description: 'A', qty: 1, price: 10.03, exRate: 1, tax: tax._id }, { description: 'B', qty: 1, price: 3, exRate: 1 }] }); assert.deepEqual([d.untaxed, d.taxTotal, d.rounded, d.total, d.due], [13.03, 0.7, 0.02, 13.75, 13.75]); near(await bal('2150'), -0.7); near(await bal('2100'), general); await balanced()
+  await update('cashRounding', five._id, { precision: 1 }, admin); await act('proforma', d, 'createInvoice'); assert.equal((await get('proforma', d._id)).total, 13.75)
+  const c = await get('proforma', idOf(await act('proforma', d, 'creditNote', {}))); assert.equal(c.total, 13.75); near(await bal('2151'), 0.7); near(await bal('6900'), 0); await balanced(); await act('proforma', d, 'payment', {}).catch(() => {}); assert.equal((await get('proforma', d._id)).total, 13.75)
+  const fee = await create('tax', { name: 'Fee 9', rate: 9, method: 'Fixed', active: true }, admin); await invoice(50, { lines: [{ description: 'F', qty: 2, price: 50, exRate: 1, tax: fee._id }] }); assert.equal((await report('taxReport', {})).rows.find(r => r.name === 'Fee 9').tax, 18)
+})
+await ok('entries post themselves on their date, bad ones say why', async () => {
+  const [a, b] = await Promise.all([account('1000'), account('6000')]), body = { name: 'Rent', date: today(), autoPost: true, lines: [{ account: a._id, credit: 5 }, { account: b._id, debit: 5 }] }, good = await create('journalEntry', body, admin), later = await create('journalEntry', { ...body, date: addDays(today(), 1) }, admin), bad = await create('journalEntry', { ...body, lines: [{ account: a._id, credit: 5 }] }, admin)
+  await autoPost(); assert.deepEqual((await Promise.all([good, later, bad].map(d => get('journalEntry', d._id)))).map(d => [d.state, d.autoPost]), [['Posted', true], ['Draft', true], ['Draft', false]]); await balanced()
+})
+await ok('rates of the central bank', async () => {
+  const eur = await col('currency').findOne({ name: 'EUR' }) || await col('currency').findOne({ code: 'EUR' }), text = await readRates("<Cube time='2026-12-29'><Cube currency='USD' rate='1.25'/><Cube currency='GBP' rate='0.5'/></Cube>", null); assert.match(text, /2026-12-29/); const d = await get('currency', eur._id); assert.equal(d.rate, 0.8); assert.deepEqual(d.rates[0], { ...d.rates[0], date: '2026-12-29', rate: 0.8 }); await assert.rejects(readRates('<html>', null), /could not be read/)
+})
+await ok('the customer picks one mode of a multimodal quote', async () => {
+  const [p, z] = await col('port').find().limit(2).toArray(), line = (legMode, sell) => ({ include: true, description: legMode, units: 1, buy: 1, sell, legMode }), q = await create('quote', { customer: org._id, date: today(), expiryDate: addDays(today(), 9), transportMode: 'SEA', shipmentType: 'EXP', cargoType: 'FCL', originPort: p._id, destinationPort: z._id, multimodalShipment: true, modes: [{ transportMode: 'AIR', cargoType: 'LSE' }], charges: [line('SEA', 100), line('AIR', 400)] }, admin)
+  await update('quote', q._id, { state: 'Sent' }, admin, { internal: true }); await assert.rejects(act('quote', q, 'accept', { signedBy: 'A', mode: 'ROA' }), /not part/); await act('quote', q, 'accept', { signedBy: 'A', mode: 'AIR' }); const d = await get('quote', q._id); assert.deepEqual([d.state, d.transportMode, d.cargoType, d.acceptedMode, d.totals.revenue], ['Accepted', 'AIR', 'LSE', 'AIR', 400])
+  const h = await get('house', idOf(await act('quote', q, 'toShipment'))); assert.equal(h.transportMode, 'AIR'); assert.deepEqual((await col('charge').find({ 'house.id': h._id, kind: 'revenue' }).toArray()).map(c => c.amount), [400])
+})
+await ok('small helpers: same tax ID, serial preview, analytic links, import history', async () => {
+  await create('org', { name: 'One', vat: 'DUP-1' }, admin); assert.equal((await create('org', { name: 'Two', vat: 'DUP-1' }, admin)).sameVat, 'One'); assert.equal((await create('serialNumber', { name: 'S', prefix: 'A-', next: 7, size: 4 }, admin)).preview, 'A-0007')
+  const a = await col('analyticAccount').findOne(); await invoice(10, { lines: [{ description: 'x', qty: 1, price: 10, exRate: 1, analytic: a._id }] }); const { search } = await import('./core.js'); assert.ok((await search('proforma', { domain: { 'lines.analytic.id': a._id } }, admin)).total >= 1)
+  const h = await col('house').findOne(); assert.deepEqual((await importRows('house', [{ ref: h.ref, customerRef: 'Z' }], admin)).records, [h.ref])
+})
+console.log(`${n} of 16 checks passed`); assert.ok(await account('1500')); await close(); process.exit()

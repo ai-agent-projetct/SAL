@@ -1,11 +1,23 @@
 // Adds the master lists, accounts and examples that newer versions need. Nothing that is already there is changed or removed,
 // so it is safe on a database with real work in it. It runs once per database, see the 'meta' collection.
+import { inWords } from '../shared/words.js'
 import { LISTS, MASTER_LIST } from '../shared/schema.js'
 import { col, db } from './db.js'
 import { addDays, addMonths, create, link, refreshFin, syncLists, today, update } from './core.js'
 
-const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']]
-export async function topUp() {
+const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
+export async function topUp() { await masters(); await second() }
+async function second() { // added with the second round of fields
+  if (await db.collection('meta').findOne({ _id: 'topup-2' })) return
+  const add = (k, body) => create(k, body, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true }), groups = await col('accountGroup').find().toArray()
+  for (const [code, name, accType] of LATER) if (!await col('account').findOne({ code })) await add('account', { code, name, accType, group: link(groups.find(g => g.prefix === code[0])) })
+  if (!await col('cashRounding').countDocuments({}, { limit: 1 })) for (const [name, precision, way] of [['To 5 cents', 0.05, 'Nearest'], ['To whole units', 1, 'Nearest']]) await add('cashRounding', { name, precision, way, active: true })
+  if (!await col('rateProvider').findOne({ service: 'ECB' })) await add('rateProvider', { name: 'European Central Bank', service: 'ECB', active: false })
+  for (const [k, f] of [['payment', 'amount'], ['rateRequest', 'total']]) for (const d of await col(k).find({ words: null }).toArray()) await col(k).updateOne({ _id: d._id }, { $set: { words: inWords(d[f], d.currency?.name) } })
+  for (const d of await col('serialNumber').find().toArray()) await update('serialNumber', d._id, {}, null, { internal: true })
+  await db.collection('meta').updateOne({ _id: 'topup-2' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
+async function masters() {
   const mark = await db.collection('meta').findOne({ _id: 'topup-masters' }); if (mark) return syncLists()
   const add = (k, body) => create(k, body, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true }), one = (k, q) => col(k).findOne(q)
   const once = async (k, body, key = 'name') => await one(k, { [key]: body[key] }) || add(k, body)

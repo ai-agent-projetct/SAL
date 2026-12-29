@@ -60,6 +60,14 @@ The number in brackets is the feature number in the proposal document.
 - House: Assign Container splits one box from the count, Fetch Service copies vessel, voyage and dates from the next schedule of the route.
 - Invoice and bill: Add Charges brings in open charges, Adjust settles against open credit, Reject returns the charges.
 - Printed documents: multi-carrier (with or without tax) and multimodal quotations show one block with its own total per carrier or mode. A quotation shows percentage taxes only; the invoice calculates every kind.
+- Cash rounding: a method on the invoice or bill rounds its total to a step, for example 0.05. The difference goes to account 6900. Once a document is booked its rounding stays, also when the method is changed later. A credit note takes back its share.
+- A tax can have its own ledger account, and another one for credit notes. Without one, the general tax accounts are used.
+- Post Automatically: a journal entry or bill posts itself on its date. If that is refused, the mark is removed and the reason is noted on the record.
+- Exchange rates: a rate provider with the service ECB fetches the daily rates of the European Central Bank, by button or on a schedule when active. The bank does not publish every currency, for example not AED; those stay as they are.
+- Multimodal quote: the customer accepts the whole offer or one transport mode. With one mode, only its charges stay and the shipment uses it.
+- Amounts in words are printed on quotes (unless hidden), invoices and payment receipts.
+- Extra rights: Manage pricing, Manage rate requests, Manage documents and Read audit log open those pages to people whose group cannot use them.
+- An organization shows which others had the same tax ID when it was last saved.
 - Side menu: any page can be pinned. Pins are kept in the browser.
 
 ## Connections to outside systems

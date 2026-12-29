@@ -7,7 +7,7 @@ import { Btn, Field, Icon, Input, Item, Menu, Modal, Problem, Route, State, useA
 
 export function Form({ k, id, query = {}, dialog, onDone }) {
   const m = MODELS[k], app = useApp(), { user, toast, fail } = app, isNew = id === 'new'
-  const { data, error, reload } = useLoad(() => (isNew ? prefill(m, query.d).then(doc => ({ doc, smart: [], writable: canWrite(user.role, k) })) : api(`m/${k}/${id}`)), [k, id, query.d])
+  const { data, error, reload } = useLoad(() => (isNew ? prefill(m, query.d).then(doc => ({ doc, smart: [], writable: canWrite(user.role, k, user.rights) })) : api(`m/${k}/${id}`)), [k, id, query.d])
   const [draft, setDraft] = useState(null), [tab, setTab] = useState(''), [action, setAction] = useState(null), [busy, setBusy] = useState(false), [seen, bump] = useState(0), [secret, setSecret] = useState(null)
   const doc = data?.doc, edit = !!draft, rec = draft || doc
   useEffect(() => { setDraft(null); setTab('') }, [k, id]); useEffect(() => { if (data?.doc && (isNew || dialog) && data.writable) setDraft(data.doc) }, [data])
@@ -100,7 +100,7 @@ export function ActionDialog({ k, doc, action, preset, onClose, onDone }) {
   const steps = action.key === 'changeStatus' && NEXT[k]?.[doc.state]?.filter(s => states.includes(s)), rest = steps && states.filter(s => !steps.includes(s))
   const go_ = async body => { setBusy(true); try { onDone(await api(`m/${k}/${doc._id}/action/${action.key}`, body)) } catch (e) { fail(e); setBusy(false) } }
   if (action.picker) return <HousePicker {...{ doc, busy, onClose }} label={action.label} run={ids => go_({ ids })} />
-  return <Modal title={`${action.label} · ${doc.display}`} onClose={onClose} foot={<><Btn onClick={onClose}>Keep as is</Btn><Btn kind="primary" disabled={busy} onClick={() => go_(v)}>{action.label}</Btn></>}><form className="stack" onSubmit={e => { e.preventDefault(); go_(v) }}>{action.form.map(f => <Field key={f.key} f={f.key === 'amount' ? { ...f, label: action.key === 'payment' ? `Amount (blank = ${money(doc.due)})` : 'Amount incl. tax (blank = all that is left)' } : f} rec={v} edit states={steps ? { 'Next step': steps, 'Skip steps (needs a reason and the extra right)': rest } : states} onChange={(key, x) => set(o => ({ ...o, [key]: x }))} />)}</form></Modal>
+  return <Modal title={`${action.label} · ${doc.display}`} onClose={onClose} foot={<><Btn onClick={onClose}>Keep as is</Btn><Btn kind="primary" disabled={busy} onClick={() => go_(v)}>{action.label}</Btn></>}><form className="stack" onSubmit={e => { e.preventDefault(); go_(v) }}>{action.form.filter(f => visible(f.cond, doc)).map(f => <Field key={f.key} f={f.key === 'amount' ? { ...f, label: action.key === 'payment' ? `Amount (blank = ${money(doc.due)})` : 'Amount incl. tax (blank = all that is left)' } : f} rec={v} edit states={steps ? { 'Next step': steps, 'Skip steps (needs a reason and the extra right)': rest } : states} onChange={(key, x) => set(o => ({ ...o, [key]: x }))} />)}</form></Modal>
 }
 function HousePicker({ doc, label, busy, run, onClose }) {
   const [q, setQ] = useState(''), [on, set] = useState(null), { data, error } = useLoad(async () => { const [mine, free] = await Promise.all([api('m/house/search', { domain: { 'master.id': doc._id }, limit: 200 }), api('m/house/search', { q, domain: { 'master.id': null }, named: ['Open House'], limit: 60 })]); set(s => s ?? new Set(mine.rows.map(d => d._id))); return [...mine.rows, ...free.rows] }, [q])

@@ -1,9 +1,9 @@
 // Buttons that came from the last round of additions: post-dated cheques, transfers and refunds,
 // assets and deferrals, tariff tools, schedule lookups and sharing master charges over houses.
 import { MEASURE } from '../shared/schema.js'
-import { LINE, release } from './actions.js'
-import { col } from './db.js'
-import { Fail, chat, create, get, guardLock, link, now, num, remove, round, today, unitsFor, update } from './core.js'
+import { LINE, release, runAction } from './actions.js'
+import { col, db } from './db.js'
+import { Fail, addDays, chat, create, get, guardLock, link, now, num, remove, round, today, unitsFor, update } from './core.js'
 import { MORE, applyPayment, fetchLegs } from './features.js'
 import { chores } from './jobs.js'
 import { targetActual } from './reports.js'
@@ -141,7 +141,32 @@ const quote = { async fetchSchedule(q, _, user) {
   return say(`${legs.length === 1 ? 'Direct service' : 'Service with one transshipment'} on ${legs[0].etd} added`)
 } }
 
+// ---------- exchange rates of the European Central Bank ----------
+// A public file without a key; nothing about the company is sent. It gives units per euro, we keep units per dollar.
+export async function readRates(xml, user) {
+  const eur = new Map([['EUR', 1], ...[...xml.matchAll(/currency=['"](\w{3})['"] rate=['"]([\d.]+)['"]/g)].map(m => [m[1], +m[2]])]), usd = eur.get('USD'), date = /time=['"](\d{4}-\d\d-\d\d)['"]/.exec(xml)?.[1]; if (!usd || !date) throw new Fail('The rate file could not be read')
+  const missing = []; let done = 0
+  for (const c of await col('currency').find({ active: { $ne: false } }).toArray()) { const code = eur.has(c.code) ? c.code : c.name, r = code === 'USD' ? 1 : eur.get(code) / usd; if (!r) { missing.push(c.name); continue } const rate = +r.toFixed(6); await set('currency', c, user, { rate, rates: [{ date, rate }, ...(c.rates || []).filter(x => x.date !== date)] }, `Rate of ${date} from the European Central Bank`); done++ }
+  return `${done} rates of ${date} saved.${missing.length ? ` Not published by the bank, unchanged: ${missing.join(', ')}.` : ''}`
+}
+async function fetchRates(d, _, user) {
+  if (!/ECB|European Central Bank/i.test(d.service || '')) throw new Fail('Set the service to ECB to fetch the daily rates of the European Central Bank')
+  let xml; try { const r = await fetch('https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml', { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(r.status); xml = await r.text() } catch { throw new Fail('The rate service did not answer. The rates are unchanged.', 502) }
+  const result = await readRates(xml, user); await set('rateProvider', d, user, { lastRun: now(), lastResult: result }, result); return say(result)
+}
+const WAIT = { Daily: 1, Weekly: 7, Monthly: 30 }
+chores.push(async () => { for (const d of await col('rateProvider').find({ active: true, service: /ECB|European Central Bank/i, frequency: { $in: Object.keys(WAIT) } }).toArray()) if (!d.lastRun || d.lastRun.slice(0, 10) <= addDays(today(), -WAIT[d.frequency])) await fetchRates(d, null, null).catch(e => { if (!e.status) throw e; return set('rateProvider', d, null, { lastRun: now(), lastResult: e.message }) }) })
+
+// ---------- entries and bills that post themselves on their date ----------
+export async function autoPost() {
+  for (const [k, key] of [['journalEntry', 'postEntry'], ['bill', 'post']]) for (const d of await col(k).find({ state: 'Draft', autoPost: true, date: { $lte: today() } }).toArray()) try { await runAction(k, d._id, key, {}, null) } catch (e) { if (!e.status) throw e; await set(k, d, null, { autoPost: false }, `Not posted automatically: ${e.message}`) } // switched off, so it does not fail every minute
+}
+chores.push(autoPost)
+// Saved report files with an end date.
+chores.push(async () => { for (const d of await col('downloadReport').find({ expiresOn: { $gt: '', $lt: today() } }).toArray()) { await db.collection('files').deleteMany({ model: 'downloadReport', id: d._id }); await remove('downloadReport', d._id, null) } })
+
 export const EXTRA = {
+  rateProvider: { fetchRates },
   payment, pdc, asset, target, quote, house: boxes('house'),
   master: { ...boxes('master'), adjustCharges, async clearPackages(d, _, user) { await set('master', d, user, { containers: [], packages: [] }, 'All packages deleted'); return say('All packages deleted') } },
   proforma: { adjustDoc: adjustDoc('proforma'), pdcPay: pdcPay('proforma'), addCharges: addCharges('proforma', 'revenue'), rejectInvoice: refuse('proforma', 'Cancel') },

@@ -82,4 +82,6 @@ Set `PUBLIC_URL` to the address customers use, so the payment page sends them ba
 - Tax rules cover the common cases. Have an accountant check them before real use.
 - Scans and photos are read on this computer, in English and other Latin letters, up to 5 pages. Compare every number with the original.
 - No native mobile app. The audit log and password rules are not an ISO or GDPR certification.
+- Python code in taxes and import templates is left out on purpose: code typed into a form would run on the server.
+- The serial number page shows a preview, but record numbers follow the fixed formats in `shared/schema.js`.
 - Bank matching is a mark on the payment. Bank statements are not imported.
