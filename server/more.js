@@ -10,6 +10,7 @@ import { Fail, addDays, chat, cleanFields, create, get, link, may, now, num, pre
 import { fill, sample } from './docx.js'
 import { keep, payNow } from './features.js'
 import { priceOf } from './reports.js'
+import { resetLink } from './reset.js'
 
 const set = (k, d, user, patch, note) => update(k, d._id, patch, user, { internal: true, note }), say = (message, more) => ({ message, ...more }), many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]/g, ''), file = (name, rows, message) => say(message || `${name} downloaded`, { download: { name, text: toCsv(rows) } })
@@ -90,7 +91,7 @@ const etlRun = { async revokeRun(d, _, user) {
 
 // ---------- Word templates ----------
 const nf = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), df = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }), day = v => df.format(new Date(v.slice(0, 10) + 'T00:00Z'))
-const text = (f, v) => { if (v === null || v === undefined || v === '') return ''; switch (f?.type) { case 'money': return nf.format(v); case 'date': return day(v); case 'dt': return `${day(v)} ${v.slice(11, 16)}`; case 'bool': return v ? 'Yes' : 'No'; case 'rel': return v.name; case 'rels': return v.map(x => x.name).join(', '); case 'tags': return v.join(', '); case 'sel': case 'radio': return listLabel(f.opt, v); case 'password': return ''; default: return typeof v === 'object' ? '' : String(v) } }
+const text = (f, v) => { if (v === null || v === undefined || v === '') return ''; switch (f?.type) { case 'money': return nf.format(v); case 'date': return day(v); case 'dt': return `${day(v)} ${v.slice(11, 16)}`; case 'bool': return v ? 'Yes' : 'No'; case 'rel': return v.name; case 'rels': return v.map(x => x.name).join(', '); case 'tags': return v.join(', '); case 'sel': case 'radio': return listLabel(f.opt, v); case 'password': return ''; case 'image': return v.startsWith('data:') ? '' : v; default: return typeof v === 'object' ? '' : String(v) } }
 const find = (m, name) => fieldOf(m, name) || Object.values(m.fields).find(f => norm(f.label) === norm(name)), read = (m, d, name) => { const f = find(m, name); return f ? text(f, f.key.split('.').reduce((o, k) => o?.[k], d)) : '' }
 const reportModel = d => { const m = Object.values(MODELS).find(m => [m.one, m.label, m.key].includes(d.model) && !PRIVATE.includes(m.key)); if (!m) throw new Fail('Choose the module this report prints'); return m }
 const MONEY = [['revenue', 'Revenue charges'], ['cost', 'Cost charges']], CHARGE = ['description', 'partner', 'basis', 'units', 'rate', 'currency', 'amount']
@@ -182,6 +183,7 @@ export async function languageOf(user) {
 }
 
 export const NEWER = {
+  user: { resetLink },
   mapping, etlRun, docReport, proforma, journalEntry, chargeMaster: { makeVariants }, quote: { applyPrices, directAccept }, language: { activateLanguage },
   ...Object.fromEntries(['house', 'master', 'job'].map(k => [k, { sendCostSheet: costSheet(k) }])),
 }

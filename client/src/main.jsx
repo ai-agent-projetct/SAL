@@ -21,10 +21,21 @@ function menusFor(user) {
 const Mark = () => <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M7 16h18" stroke="currentColor" strokeWidth="2.5" /><circle cx="7" cy="16" r="3.500" fill="currentColor" /><circle cx="25" cy="16" r="3.500" fill="var(--amber)" /></svg>
 
 function Login({ onDone }) {
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const [forgot, setForgot] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const submit = async e => { e.preventDefault(); setBusy(true); setError(''); try { await api('login', Object.fromEntries(new FormData(e.target))); onDone() } catch (x) { setError(x.message); setBusy(false) } }
-  return <main className="login"><form onSubmit={submit}><h1><Mark />Portlane</h1><p>Freight for live events, from quote to final bill.</p><label>Email<input name="email" type="email" autoComplete="username" required autoFocus /></label><label>Password<input name="password" type="password" autoComplete="current-password" required /></label>{error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={busy}>{busy ? 'Signing in' : 'Sign in'}</button></form>
+  if (forgot) return <Forgot onBack={() => setForgot(false)} />
+  return <main className="login"><form onSubmit={submit}><h1><Mark />Portlane</h1><p>Freight for live events, from quote to final bill.</p><label>Email<input name="email" type="email" autoComplete="username" required autoFocus /></label><label>Password<input name="password" type="password" autoComplete="current-password" required /></label>{error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={busy}>{busy ? 'Signing in' : 'Sign in'}</button><button type="button" className="btn ghost" onClick={() => setForgot(true)}>Forgot password?</button></form>
     <Art /></main>
+}
+function Forgot({ onBack }) {
+  const [sent, setSent] = useState(false), [error, setError] = useState('')
+  const submit = async e => { e.preventDefault(); setError(''); try { await api('forgot', Object.fromEntries(new FormData(e.target))); setSent(true) } catch (x) { setError(x.message) } }
+  return <main className="login"><form onSubmit={submit}><h1><Mark />Forgot password</h1>{sent ? <p role="status">If this email belongs to an account, the administrators now see your request. One of them will give you a link to set a new password.</p> : <><p>Your administrator gets the request and gives you a link to set a new password.</p><label>Email<input name="email" type="email" autoComplete="username" required autoFocus /></label>{error && <p className="error" role="alert">{error}</p>}<button className="btn primary">Send request</button></>}<button type="button" className="btn ghost" onClick={onBack}>Back to sign in</button></form><Art /></main>
+}
+function Reset({ token, onDone }) {
+  const [done, setDone] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const submit = async e => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); if (v.password !== v.again) return setError('The two new passwords are not the same'); setBusy(true); setError(''); try { await api('reset', { token, password: v.password }); setDone(true) } catch (x) { setError(x.message) } finally { setBusy(false) } }
+  return <main className="login"><form onSubmit={submit}><h1><Mark />New password</h1>{done ? <p role="status">Your password is changed.</p> : <><label>New password<input name="password" type="password" autoComplete="new-password" minLength={8} required autoFocus /></label><label>New password again<input name="again" type="password" autoComplete="new-password" required /></label><p>At least 8 characters, with letters and numbers.</p>{error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={busy}>Save password</button></>}<button type="button" className="btn ghost" onClick={onDone}>{done ? 'Sign in' : 'Back to sign in'}</button></form><Art /></main>
 }
 const Art = () => <div className="login-art" aria-hidden="true">{[['JEA', 'HAM', 'SEA', 0.62], ['DXB', 'LHR', 'AIR', 0.35], ['RTM', 'BCN', 'ROA', 0.8], ['SIN', 'SYD', 'SEA', 0.2]].map(([a, b, m, at]) => <div className="route big" key={a}><div><b>{a}</b></div><div className="track" style={{ '--at': at }}><i /><em><Icon n={m} size={26} /></em></div><div><b>{b}</b></div></div>)}</div>
 
@@ -69,6 +80,7 @@ function App() {
   useEffect(() => { if (me && !me.portal && !route.path) go('d/actions', true) }, [me, route.path])
   const ctx = { user: me?.user, me, company, toast, fail: e => toast(e.message, 'bad'), refresh: load }
   const toaster = <div className="toasts" aria-live="polite">{toasts.map(t => <div key={t.id} className={t.tone}>{t.text}</div>)}</div>
+  if (parts[0] === 'reset') return <><Reset token={parts[1]} onDone={() => { go('', true); load() }} />{toaster}</>
   if (me === undefined) return <>{<div className="loading" role="status">Loading</div>}{toaster}</>
   if (!me) return <><Login onDone={() => { setEntering(true); load() }} />{toaster}</>
   if (me.mustChange) return <><Password forced onDone={load} />{toaster}</>

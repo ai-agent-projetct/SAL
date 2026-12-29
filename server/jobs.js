@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto'
 import { Binary } from 'mongodb'
 import { col, db } from './db.js'
 import { reportRows, toCsv } from '../shared/csv.js'
+import { toXlsx } from '../shared/xlsx.js'
 import { Fail, addDays, chat, create, hooks, now, num, today } from './core.js'
 import { LINK, allowed, sftpPut } from './links.js'
 import { report } from './reports.js'
@@ -16,9 +17,9 @@ export function nextRun(d, from = now()) {
   return at(day) > from ? at(day) : at(addDays(day, 1))
 }
 export async function saveReport(key, query, user, format) {
-  const r = await report(key, query), pdf = format === 'PDF', data = pdf ? reportPdf(r) : Buffer.from(toCsv(reportRows(r))); if (data.length > 10 * 2 ** 20) throw new Fail('That report is too large to keep. Pick a shorter period.')
+  const r = await report(key, query), [ext, data] = format === 'PDF' ? ['pdf', reportPdf(r)] : format === 'Excel' ? ['xlsx', Buffer.from(toXlsx(reportRows(r), r.title))] : ['csv', Buffer.from(toCsv(reportRows(r)))]; if (data.length > 10 * 2 ** 20) throw new Fail('That report is too large to keep. Pick a shorter period.')
   const d = await create('downloadReport', { name: r.title, period: r.asOf ? `As of ${r.to}` : `${r.from} to ${r.to}`, rows: r.rows.length, requestedBy: user && !user.api ? { id: user._id, name: user.name } : null }, user, { internal: true })
-  await db.collection('files').insertOne({ model: 'downloadReport', id: d._id, name: `${r.title} ${r.to}.${pdf ? 'pdf' : 'csv'}`.replace(/[\\/]/g, '-'), size: data.length, user: user?.name || 'System', at: new Date().toISOString(), data: new Binary(data) }); return d
+  await db.collection('files').insertOne({ model: 'downloadReport', id: d._id, name: `${r.title} ${r.to}.${ext}`.replace(/[\\/]/g, '-'), size: data.length, user: user?.name || 'System', at: new Date().toISOString(), data: new Binary(data) }); return d
 }
 export async function runSchedule(d, user = null) {
   const q = { from: addDays(today(), -(num(d.daysBack) || { Daily: 1, Weekly: 7, Monthly: 31 }[d.frequency])), to: today(), company: d.company?.id, partner: d.customer?.id, customer: d.customer?.id }

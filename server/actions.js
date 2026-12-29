@@ -197,7 +197,7 @@ const BASIC = {
     changeStatus: changeStatus('house'), track: track('house'), milestones: track('house'), proforma: invoice('house'), bill: makeBill('house'), billRequest: billRequest('house'),
     async createMaster(d, _, user) {
       if (d.master) throw new Fail(`Already on ${d.master.name}`)
-      const m = await create('master', { ...pick(d, ...ROUTE, ...WEIGHT, 'company', 'responsible', 'voyageNo', 'vessel', 'shippingLine', 'flightNo', 'airline', 'etd', 'eta', 'containers', 'packages', 'autoWeight') }, user, { internal: true })
+      const mine = rows => (rows || []).map(x => ({ ...x, house: link(d) })), m = await create('master', { ...pick(d, ...ROUTE, ...WEIGHT, 'company', 'responsible', 'voyageNo', 'vessel', 'shippingLine', 'flightNo', 'airline', 'etd', 'eta', 'autoWeight'), containers: mine(d.containers), packages: mine(d.packages) }, user, { internal: true })
       await set('house', d, user, { master: link(m) }, `Attached to ${m.ref}`); return open('master', m)
     },
     async reExport(d, _, user) {

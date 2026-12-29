@@ -44,7 +44,7 @@ The number in brackets is the feature number in the proposal document.
 
 ### Portals, integration, security
 - Customer portal: quotes (accept or turn down), enquiry, tracking, shared documents, messages, invoices, carbon emissions (P22, P23). Vendor portal: rates and bills. A portal user sees only records of the own organization, and only files marked Shared.
-- Scheduled reports as PDF or CSV (P4). API keys with an access group, API description at /api/openapi.json, signed webhooks (P37).
+- Scheduled reports as PDF, Excel or CSV (P4). API keys with an access group, API description at /api/openapi.json, signed webhooks (P37).
 - Audit log, password rule and expiry, remove personal data of a person (P35).
 
 ## Assets, cheques, taxes and lists
@@ -84,6 +84,15 @@ The number in brackets is the feature number in the proposal document.
 - Tax distribution: a tax can be split over several accounts by percentage, with a second split for credit notes. The percentages add up to 100; the last line takes the rounding.
 - Journal entries: Reverse Entry posts the opposite entry once. Reset to Draft takes an entry out of the accounts so that it can be changed.
 - A payment acquirer with Capture Amount Manually reserves a dummy card payment. The invoice stays open until Capture Payment; Void Payment releases it.
+
+## Excel files, passwords, containers, masters and pictures
+
+- Excel: the Excel button on reports and dashboards writes an .xlsx file with real numbers and dates. Text is never stored as a formula. Saved and scheduled reports can be Excel too. Lists are exported as CSV so that they can be imported again.
+- Forgotten password: the sign-in page takes an email and always gives the same answer. Every administrator gets one open activity. Create Password Reset Link on the user shows a link once. It works once, for 24 hours, and a new link replaces the old one. A changed password ends all sessions of the user.
+- Container numbers: new numbers on sea shipments follow ISO 6346, including the check digit. Spaces and dashes are removed. Numbers already on the shipment or in the Container Number list are accepted as they are.
+- Master, Fetch From House Shipments: replaces the containers and packages with those of the houses that are not cancelled. A container shared by several houses becomes one line with the weights and volumes added. Seals entered on the master stay when the house has none. Empty voyage, route and date fields are filled from the houses.
+- Sync MBL Number: on a master it copies the number to all its houses, on a house to that house only. Sea uses the MBL field, air the MAWB field.
+- Pictures: company and carrier logos, flags, and pictures of users, organizations and products are uploaded as PNG, JPG or WebP, or given as a web address. The browser reduces them to 480 pixels. The company logo is printed on documents.
 
 ## Connections to outside systems
 

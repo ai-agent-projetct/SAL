@@ -71,6 +71,16 @@ function DocInput({ p, onChange }) {
   const { fail } = useApp(), [busy, setBusy] = useState(false), [scan, setScan] = useState(false)
   return <><input type="file" disabled={busy} accept=".pdf,.txt,.png,.jpg,.jpeg,application/pdf,text/plain,image/png,image/jpeg" aria-label="Choose a PDF, text file, photo or scan" onChange={async e => { const x = e.target.files[0]; if (!x) return; setBusy(true); setScan(false); try { const r = await api('read-text', x); setScan(r.scanned); onChange(r.text) } catch (err) { fail(err) } finally { setBusy(false) } }} />{busy && <p role="status">Reading the file. A photo or scan can take a minute.</p>}{scan && <p className="hint" role="status">This text was read from a picture. Compare every number with the original before you continue.</p>}<textarea rows={9} className="mono" {...p} placeholder="The text of the document appears here. You can also paste it." /></>
 }
+// A picture from this device is made smaller here and kept in the record. An address of a picture on the web works too.
+const SIDE = 480, isPicture = v => /^(https?:\/\/|data:image\/)/.test(v || '')
+async function shrink(file) {
+  const bmp = await createImageBitmap(file).catch(() => { throw new Error('This file is not a picture the browser can read. Use PNG, JPG or WebP.') }), by = Math.min(1, SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(bmp.width * by)); c.height = Math.max(1, Math.round(bmp.height * by)); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close(); return c.toDataURL('image/webp', 0.85)
+}
+function PictureInput({ f, id, value, onChange }) {
+  const { fail } = useApp(), own = value?.startsWith('data:')
+  return <div className="picture">{isPicture(value) && <img src={value} alt={f.label} />}<input id={id} type="file" accept="image/png,image/jpeg,image/webp" onChange={async e => { const x = e.target.files[0]; e.target.value = ''; if (x) try { onChange(await shrink(x)) } catch (err) { fail(err) } }} />{!own && <input type="url" aria-label={`${f.label}: web address`} placeholder="or an address: https://" value={value || ''} onChange={e => onChange(e.target.value || null)} />}{value && <button type="button" className="btn ghost" onClick={() => onChange(null)}>Remove picture</button>}</div>
+}
 // The square code of a registered e-invoice, drawn as one path.
 export function Qr({ text, size = 150, label = 'E-invoice code' }) {
   const [n, path] = useMemo(() => { try { const q = qrcode(0, text.length > 300 ? 'L' : 'M'); q.addData(text); q.make(); const n = q.getModuleCount(); let p = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) p += `M${x} ${y}h1v1h-1z`; return [n, p] } catch { return [0, ''] } }, [text]) // too long for a code: nothing is drawn
@@ -86,6 +96,7 @@ export function Input({ f, value, onChange, id, states, bare }) {
     case 'bool': return <input type="checkbox" className="switch" id={id} aria-label={bare ? f.label : undefined} checked={!!value} onChange={e => onChange(e.target.checked)} />
     case 'sel': return <select {...p}><option value="">{f.blank}</option>{choices(f.opt, value).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
     case 'state': return <select {...p}><option value="">Choose a status</option>{Array.isArray(states) ? states.map(s => <option key={s}>{s}</option>) : Object.entries(states).map(([l, g]) => g.length > 0 && <optgroup key={l} label={l}>{g.map(s => <option key={s}>{s}</option>)}</optgroup>)}</select>
+    case 'image': return <PictureInput {...{ f, id, value, onChange }} />
     case 'doc': return <DocInput {...{ p, onChange }} />
     case 'radio': return <div className="radios" role="radiogroup" aria-label={f.label}>{listEntries(f.opt).map(([k, l]) => <label key={k}><input type="radio" name={id || f.key} checked={value === k} onChange={() => onChange(k)} />{l}</label>)}</div>
     case 'rel': return <RelPicker {...{ f, value, onChange, id }} />; case 'rels': return <RelPicker multi {...{ f, value, onChange, id }} />; case 'tags': return <Tags {...{ f, value, onChange, id }} />
@@ -97,7 +108,7 @@ export function Input({ f, value, onChange, id, states, bare }) {
 export function Field({ f, rec, edit, onChange, states, locked }) {
   const id = useId(), v = rec[f.key]
   if (!visible(f.cond, rec)) return null
-  if (!edit || locked) return <div className="field"><label>{tr(f.label)}</label><div className={`val ${isLong(f) ? 'long' : ''}`}>{f.type === 'qr' && v ? <><Qr text={v} /><p className="mono wrap">{v}</p></> : f.type === 'rel' && v ? <a href={`#/m/${f.opt}/${v.id}`}>{v.name}</a> : f.type === 'text' && /^https?:\/\//.test(v || '') ? <a href={v} target="_blank" rel="noopener noreferrer">{v}</a> : f.type === 'tags' ? v?.map(t => <span className="tag" key={t}>{t}</span>) : show(f, v) || <span className="none">—</span>}</div></div>
+  if (!edit || locked) return <div className="field"><label>{tr(f.label)}</label><div className={`val ${isLong(f) ? 'long' : ''}`}>{f.type === 'qr' && v ? <><Qr text={v} /><p className="mono wrap">{v}</p></> : f.type === 'image' ? (isPicture(v) ? <img className="pic" src={v} alt={f.label} /> : <span className="none">—</span>) : f.type === 'rel' && v ? <a href={`#/m/${f.opt}/${v.id}`}>{v.name}</a> : f.type === 'text' && /^https?:\/\//.test(v || '') ? <a href={v} target="_blank" rel="noopener noreferrer">{v}</a> : f.type === 'tags' ? v?.map(t => <span className="tag" key={t}>{t}</span>) : show(f, v) || <span className="none">—</span>}</div></div>
   return <div className="field edit"><label htmlFor={id}>{tr(f.label)}</label><div><Input {...{ f, id, states }} value={v} onChange={x => onChange(f.key, x)} /></div></div>
 }
 const isLong = f => f.type === 'area'

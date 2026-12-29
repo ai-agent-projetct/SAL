@@ -64,10 +64,10 @@ async function prefill(m, d) { // a new record opened from a filtered list start
   if (m.key === 'house' || m.key === 'master') doc.autoWeight = true
   return doc
 }
-// The address where the customer sees and pays the invoice.
+// An address to pass on: the invoice in the portal, or a password reset.
 function LinkDialog({ link, onClose }) {
   const { toast } = useApp(), url = location.origin + link.path, copy = () => navigator.clipboard.writeText(url).then(() => toast('Copied'), () => toast('Select the text and copy it by hand', 'bad'))
-  return <Modal title={link.title} onClose={onClose} foot={<>{navigator.share && <Btn onClick={() => navigator.share({ title: link.title, url }).catch(() => {})}>Share</Btn>}<Btn kind="primary" onClick={copy}>Copy</Btn></>}><p>The customer signs in to the portal and lands on this invoice.</p><code className="secret">{url}</code><Qr text={url} label="Payment code" /></Modal>
+  return <Modal title={link.title} onClose={onClose} foot={<>{navigator.share && <Btn onClick={() => navigator.share({ title: link.title, url }).catch(() => {})}>Share</Btn>}<Btn kind="primary" onClick={copy}>Copy</Btn></>}><p>{link.text || 'The customer signs in to the portal and lands on this invoice.'}</p><code className="secret">{url}</code>{!link.text && <Qr text={url} label="Payment code" />}</Modal>
 }
 function Entries({ k, id, seen }) {
   const { data, error, reload } = useLoad(() => api(`entries/${k}/${id}`), [k, id, seen]); if (error) return <Problem text={error} retry={reload} />; if (!data) return <div className="loading" role="status">Loading</div>

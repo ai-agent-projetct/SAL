@@ -11,6 +11,11 @@ import { languageOf, printWord, wordReports } from './more.js'
 import { payDummy } from './pay.js'
 import { entriesOf, journal, priceOf, report } from './reports.js'
 import { indexes, seed } from './seed.js'
+import { saveReport } from './jobs.js'
+import { askReset, usePassword } from './reset.js'
+import { verify } from './core.js'
+import { checkDigit } from '../shared/container.js'
+import { toXlsx } from '../shared/xlsx.js'
 
 let n = 0, all = 0
 const ok = async (name, fn) => { all++; try { await fn(); n++; console.log('ok  ', name) } catch (e) { process.exitCode = 1; console.log('FAIL', name, '\n    ', e.stack.split('\n').slice(0, 5).join('\n     ')) } }
@@ -102,4 +107,40 @@ await ok('screen language and cost sheet', async () => {
   const u = await col('user').findOne({ role: 'Sales' }), l = await col('language').findOne({ isoCode: 'de' }); await act('language', l, 'activateLanguage'); const w = await languageOf({ ...u, language: { id: l._id } }); assert.equal(w.words.Save, 'Speichern'); assert.equal(w.rtl, false); assert.equal(await languageOf(u), null)
   const h = await col('house').findOne({ 'fin.estRev': { $gt: 0 } }); assert.match((await act('house', h, 'sendCostSheet', { to: 'boss@example.com' })).message, /simulated/)
 })
+await ok('Excel files: numbers, dates and text, and a saved report', async () => {
+  const all = Buffer.from(toXlsx([['Name', 'When', 'Sum'], ['=1+1 <&>', '2026-03-01', 2.5], ['a\u0001b', null, 7]], 'A/B: report')).toString('utf8')
+  assert.match(all, /name="A B  report"/); assert.match(all, /t="inlineStr"><is><t xml:space="preserve">=1\+1 &lt;&amp;&gt;</); assert.match(all, /<c r="B2" s="2"><v>46082<\/v>/); assert.match(all, /<c r="C2" s="3"><v>2.5</); assert.match(all, />ab</); assert.doesNotMatch(all, /<f>/)
+  const d = await saveReport('customerDueReport', { from: today(), to: today() }, admin, 'Excel'), kept = await db.collection('files').findOne({ model: 'downloadReport', id: d._id }); assert.match(kept.name, /\.xlsx$/); assert.equal(Buffer.from(kept.data.buffer).toString('latin1', 0, 2), 'PK')
+})
+
+await ok('forgotten password: request, one-time link, weak password, sessions end', async () => {
+  const u = await create('user', { name: 'Forgetful', email: 'forget@portlane.example.com', role: 'Sales', active: true, password: 'first-pass-1' }, admin), open = () => col('activity').countDocuments({ docModel: 'user', docId: u._id, state: 'Open' }), admins = await col('user').countDocuments({ role: 'Administrator', active: true })
+  await askReset('nobody@portlane.example.com'); assert.equal(await open(), 0); await askReset(' Forget@portlane.example.com'); await askReset('forget@portlane.example.com'); assert.equal(await open(), admins)
+  const first = (await act('user', u, 'resetLink')).link.path.split('/').at(-1), token = (await act('user', u, 'resetLink')).link.path.split('/').at(-1); assert.equal(await open(), 0); assert.equal(await db.collection('resets').countDocuments({ _id: token }), 0)
+  await db.collection('sessions').insertOne({ _id: 'x', user: u._id, expires: new Date(Date.now() + 1e6) }); await assert.rejects(usePassword(first, 'second-pass-2'), /expired or was already used/); await assert.rejects(usePassword({ $ne: 1 }, 'second-pass-2'), /expired/); await assert.rejects(usePassword(token, 'short'), /at least 8/)
+  await usePassword(token, 'second-pass-2'); assert.ok(verify('second-pass-2', (await get('user', u._id)).pass)); assert.equal(await db.collection('sessions').countDocuments({ user: u._id }), 0); await assert.rejects(usePassword(token, 'third-pass-3'), /already used/)
+  const late = (await act('user', u, 'resetLink')).link.path.split('/').at(-1); await db.collection('resets').updateOne({ user: u._id }, { $set: { expires: new Date(1) } }); await assert.rejects(usePassword(late, 'third-pass-3'), /expired/); await update('user', u._id, { active: false }, admin); await assert.rejects(act('user', u, 'resetLink'), /Not available/)
+})
+
+await ok('container numbers on sea shipments, old and listed numbers stay', async () => {
+  assert.equal(checkDigit('CSQU305438'), 3); const sea = { transportMode: 'SEA', shipmentType: 'EXP', cargoType: 'FCL' }, make = (number, more) => create('house', { ...sea, ...more, containers: [{ number, count: 1 }] }, admin)
+  assert.equal((await make('csqu 305438-3')).containers[0].number, 'CSQU3054383'); await assert.rejects(make('CSQU3054384'), /last digit should be 3/); await assert.rejects(make('CSQA3054383'), /U, J or Z/); await make('Trailer 9', { transportMode: 'ROA', cargoType: 'FTL' })
+  await create('containerNumber', { name: 'OWNBOX1' }, admin); const h = await make('OWNBOX1'); await update('house', h._id, { containers: [{ number: 'OWNBOX1', count: 1, sealNumber: 'S1' }] }, admin)
+  await col('house').updateOne({ _id: h._id }, { $set: { 'containers.0.number': 'OLD1' } }); await update('house', h._id, { remarks: 'x', containers: [{ number: 'OLD1', count: 2 }] }, admin)
+})
+
+await ok('master shipment: fetch from houses, and its number on the houses', async () => {
+  const sea = { transportMode: 'SEA', shipmentType: 'EXP', cargoType: 'FCL', autoWeight: true }, vessel = await col('vessel').findOne(), box = (weight, more) => ({ number: 'CSQU3054383', count: 1, weight, ...more })
+  const a = await create('house', { ...sea, vessel: vessel._id, containers: [box(1000)], packages: [{ count: 3, weight: 400 }] }, admin), b = await create('house', { ...sea, containers: [box(2, { weightUnit: 't' }), { count: 1, weight: 50 }] }, admin), m = await create('master', { ...sea, containers: [box(1, { sealNumber: 'SEAL9' })] }, admin)
+  await assert.rejects(act('master', m, 'fetchHouses'), /Attach house/); await assert.rejects(act('house', a, 'syncMbl'), /Attach this house/); await act('master', m, 'attachHouses', { ids: [a._id, b._id] }); await act('master', m, 'fetchHouses'); await act('master', m, 'fetchHouses')
+  let d = await get('master', m._id); assert.equal(d.containers.length, 2); assert.deepEqual([d.containers[0].weight, d.containers[0].sealNumber, d.containers[0].house], [3000, 'SEAL9', null]); assert.equal(d.containers[1].house.id, b._id); assert.equal(d.packages[0].house.id, a._id); assert.equal(d.vessel.id, vessel._id); near(d.grossWeight, 3050)
+  await assert.rejects(act('master', m, 'syncMbl'), /no MBL/); await update('master', m._id, { mbl: 'MBL-77' }, admin); await act('house', a, 'syncMbl'); assert.equal((await get('house', a._id)).mblRef, 'MBL-77'); assert.match((await act('master', m, 'syncMbl')).message, /on 1 house/); assert.match((await act('master', m, 'syncMbl')).message, /up to date/)
+})
+
+await ok('pictures: only real ones, not in lists or in the history', async () => {
+  const pic = 'data:image/png;base64,iVBORw0KGgo=', c = await create('carrier', { name: 'Picture Line', logo: pic }, admin); assert.equal(c.logo, pic)
+  for (const bad of ['data:image/svg+xml;base64,AAAA', 'javascript:alert(1)', 'data:image/png;base64,"><x', 'data:image/png;base64,' + 'A'.repeat(4e5)]) await assert.rejects(update('carrier', c._id, { logo: bad }, admin), /choose a PNG/)
+  const row = (await search('carrier', { q: 'Picture Line' }, admin)).rows[0]; assert.equal(row.name, 'Picture Line'); assert.equal('logo' in row, false); await update('carrier', c._id, { logo: 'https://pictures.example/a.png' }, admin); assert.doesNotMatch(JSON.stringify(await db.collection('chatter').find({ model: 'carrier', id: c._id }).toArray()), /base64/)
+})
+
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

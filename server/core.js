@@ -1,3 +1,4 @@
+import { containerProblem, tidyContainer } from '../shared/container.js'
 import { inWords } from '../shared/words.js'
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { col, db, nextId } from './db.js'
@@ -11,7 +12,7 @@ export const addDays = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString
 export const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100
 export const num = v => (Number.isFinite(+v) ? +v : 0)
 const KG = { kg: 1, lb: 0.45359237, t: 1000 }, M3 = { 'm³': 1, 'ft³': 0.028316847, l: 0.001 }
-const kg = x => num(x.weight) * (UNITS[x.weightUnit] ?? KG[x.weightUnit] ?? 1), m3 = x => num(x.volume) * (UNITS[x.volumeUnit] ?? M3[x.volumeUnit] ?? 1)
+export const kg = x => num(x.weight) * (UNITS[x.weightUnit] ?? KG[x.weightUnit] ?? 1), m3 = x => num(x.volume) * (UNITS[x.volumeUnit] ?? M3[x.volumeUnit] ?? 1)
 const total = (a, f) => round((a || []).reduce((s, x) => s + num(f(x)), 0))
 export const model = k => (Object.hasOwn(MODELS, k) ? MODELS[k] : (() => { throw new Fail('Unknown record type', 404) })())
 export const link = d => (d ? { id: d._id, name: d.display } : null)
@@ -103,6 +104,8 @@ function coerce(f, v) {
     case 'tags': return (Array.isArray(v) ? v : String(v).split(',')).map(x => String(x).trim()).filter(Boolean)
     case 'sel': case 'radio': if (!listEntries(f.opt).some(([k]) => k === v)) throw new Fail(`${f.label}: "${v}" is not an option`); return v
     case 'email': if (!/^\S+@\S+\.\S+$/.test(v)) throw new Fail(`${f.label} is not a valid email address`); return String(v).trim()
+    // ponytail: pictures live in the record, made small by the browser; move them to files if records become heavy
+    case 'image': if (!(/^https?:\/\/\S+$/.test(v) && v.length <= 2000) && !(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(v) && v.length <= 4e5)) throw new Fail(`${f.label}: choose a PNG, JPG or WebP picture, or enter an address that starts with https://`); return v
     default: return String(v).slice(0, 20000)
   }
 }
@@ -196,6 +199,10 @@ async function checkTyped(k, d, old) {
   const changed = (...ks) => ks.some(x => d[x] !== (old?.[x] ?? undefined) && d[x])
   for (const [a, b, A, B] of [['etd', 'eta', 'ETD', 'ETA'], ['atd', 'ata', 'ATD', 'ATA']]) if (d[a] && d[b] && d[b] < d[a] && changed(a, b)) throw new Fail(`${B} cannot be before ${A}`)
   if (k === 'house' || k === 'master') for (const f of ['atd', 'ata']) if (d[f] > today() && changed(f)) throw new Fail(`${f.toUpperCase()} cannot be in the future. Use ${f === 'atd' ? 'ETD' : 'ETA'} for a planned date.`)
+  if ((k === 'house' || k === 'master') && d.transportMode === 'SEA') { // numbers that are already in use or listed under Container Number are accepted as they are
+    const before = new Set([...(old?.containers || []), ...(old?.packages || [])].map(x => x.number))
+    for (const x of [...(d.containers || []), ...(d.packages || [])]) if (x.number && !before.has(x.number)) { x.number = tidyContainer(x.number); const why = !before.has(x.number) && containerProblem(x.number); if (why && !await col('containerNumber').findOne({ name: x.number })) throw new Fail(`${x.number}: ${why}. If the number really looks like this, add it under Operations, Container Number first.`) }
+  }
   if (k === 'org' && d.name && d.name !== old?.name && await col('org').findOne({ name: { $regex: `^\\s*${esc(d.name.trim())}\\s*$`, $options: 'i' }, _id: { $ne: old?._id ?? -1 } })) throw new Fail(`An organization called ${d.name} already exists`)
   if (k === 'lockDate' && d.date > today()) throw new Fail('A lock date cannot be in the future')
   if (k === 'payment' && d.direction === 'Internal Transfer' && (!d.journal || !d.toJournal || d.journal.id === d.toJournal.id)) throw new Fail('Choose two different bank or cash journals for a transfer')
@@ -272,7 +279,7 @@ export async function update(k, id, body, user, { internal = false, note } = {})
   const r = await col(k).replaceOne({ _id: old._id, rev: old.rev }, d)
   if (!r.matchedCount) throw new Fail('Someone else changed this record. Reload it, then make your change again.', 409)
   const show = v => (v && typeof v === 'object' ? (Array.isArray(v) ? v.map(x => x?.name ?? x).join(', ') : v.name) : v === true ? 'Yes' : v === false ? 'No' : v ?? '')
-  const changes = [...Object.values(m.fields), SYSTEM.state].filter(f => f.type !== 'password' && show(old[f.key]) !== show(d[f.key])).map(f => ({ label: f.label, from: show(old[f.key]), to: show(d[f.key]) })).slice(0, 30)
+  const changes = [...Object.values(m.fields), SYSTEM.state].filter(f => f.type !== 'password' && show(old[f.key]) !== show(d[f.key])).map(f => { const say = v => (f.type === 'image' && v ? 'Picture' : show(v)); return { label: f.label, from: say(old[f.key]), to: say(d[f.key]) } }).slice(0, 30)
   if (note || changes.length) await chat(k, d._id, user, 'log', note || 'Updated', { changes })
   await after(k, d, old)
   return d
@@ -307,7 +314,7 @@ async function userRules(d, old) {
   d.email = d.email?.toLowerCase()
   if (await col('user').findOne({ email: d.email, _id: { $ne: old?._id ?? -1 } })) throw new Fail('Another user already has this email')
   if (PORTAL_ROLES.includes(d.role)) { if (!d.org) throw new Fail(`Choose the ${d.role.toLowerCase()} this portal account belongs to`); d.rights = [] } else d.org = null
-  if (d.password) { if (d.password.length < 8 || !/[a-z]/i.test(d.password) || !/\d/.test(d.password)) throw new Fail('Use at least 8 characters for the password, with letters and numbers'); d.passwordOn = today(); d.pass = hash(d.password); if (old) await db.collection('sessions').deleteMany({ user: old._id }) }
+  if (d.password) { if (d.password.length < 8 || !/[a-z]/i.test(d.password) || !/\d/.test(d.password)) throw new Fail('Use at least 8 characters for the password, with letters and numbers'); d.passwordOn = today(); d.pass = hash(d.password); if (old) await Promise.all(['sessions', 'resets'].map(c => db.collection(c).deleteMany({ user: old._id }))) }
   delete d.password
   if (old?.role === 'Administrator' && old.active && (d.role !== 'Administrator' || !d.active) && await col('user').countDocuments({ role: 'Administrator', active: true }) < 2) throw new Fail('Keep at least one active administrator')
   if (old && !d.active) await db.collection('sessions').deleteMany({ user: old._id })
@@ -385,7 +392,7 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
 export async function search(k, opt, user) {
   const m = model(k), where = buildQuery(m, opt, user), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
   const sf = opt.sort && fieldOf(m, opt.sort.field), sort = sf ? { [path(sf, opt.sort.field)]: opt.sort.dir === -1 ? -1 : 1, _id: -1 } : m.simple ? { name: 1 } : { _id: -1 }
-  const proj = { projection: { pass: 0, keyHash: 0, secret: 0 } }, find = (w, n, s = 0) => col(k).find(w, proj).sort(sort).skip(s).limit(n).toArray()
+  const proj = { projection: { pass: 0, keyHash: 0, secret: 0, ...Object.fromEntries(Object.values(m.fields).filter(f => f.type === 'image').map(f => [f.key, 0])) } }, find = (w, n, s = 0) => col(k).find(w, proj).sort(sort).skip(s).limit(n).toArray()
   if (opt.groupBy) {
     const f = fieldOf(m, opt.groupBy); if (!f) throw new Fail('Unknown group')
     const p = path(f, opt.groupBy); let vals = await col(k).distinct(p, where)

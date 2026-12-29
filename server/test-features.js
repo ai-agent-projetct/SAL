@@ -75,8 +75,8 @@ await ok('shared branch job follows, transshipment makes a second job', async ()
   const s = idOf(await act('house', h, 'shareBranch', { company: link(b) })); await update('house', h._id, { hblNo: 'SHARED-1' }, ops); const o = await get('house', s); assert.deepEqual([o.hblNo, o.shipmentType, o.company.id], ['SHARED-1', 'IMP', b._id]); const on = await get('house', idOf(await act('house', h, 'onwardJob'))); assert.deepEqual([on.originPort.name, on.onwardFrom.id], [h.transPort.name, h._id])
 })
 await ok('loading plan fills containers and names what does not fit', async () => {
-  const [type] = await col('containerType').find().sort({ _id: 1 }).toArray(), m = await create('master', { transportMode: 'SEA', containers: [{ number: 'TEST1234567', type: link(type), count: 1 }] }, ops); await assert.rejects(act('master', m, 'planLoading'), /no package lines/)
-  for (const volume of [4, 6]) await create('house', { customer: org._id, transportMode: 'SEA', master: link(m), packages: [{ count: 2, weight: 100, volume }] }, ops); assert.match((await act('master', m, 'planLoading')).message, /2 package lines planned/); assert.ok((await get('master', m._id)).packages.every(p => p.house && p.number === 'TEST1234567'))
+  const [type] = await col('containerType').find().sort({ _id: 1 }).toArray(), m = await create('master', { transportMode: 'SEA', containers: [{ number: 'TSTU1000019', type: link(type), count: 1 }] }, ops); await assert.rejects(act('master', m, 'planLoading'), /no package lines/)
+  for (const volume of [4, 6]) await create('house', { customer: org._id, transportMode: 'SEA', master: link(m), packages: [{ count: 2, weight: 100, volume }] }, ops); assert.match((await act('master', m, 'planLoading')).message, /2 package lines planned/); assert.ok((await get('master', m._id)).packages.every(p => p.house && p.number === 'TSTU1000019'))
   await create('house', { customer: org._id, transportMode: 'SEA', master: link(m), packages: [{ count: 1, weight: 100, volume: 900 }] }, ops); assert.match((await act('master', m, 'planLoading')).message, /no room/)
 })
 await ok('exchange gain and withheld tax reports have the right sums', async () => {

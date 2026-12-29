@@ -3,7 +3,7 @@
 import { MEASURE } from '../shared/schema.js'
 import { LINE, release, runAction } from './actions.js'
 import { col, db } from './db.js'
-import { Fail, addDays, chat, create, get, guardLock, link, now, num, remove, round, today, unitsFor, update } from './core.js'
+import { Fail, addDays, chat, create, get, guardLock, kg, link, m3, now, num, remove, round, today, unitsFor, update } from './core.js'
 import { MORE, applyPayment, fetchLegs } from './features.js'
 import { chores } from './jobs.js'
 import { targetActual } from './reports.js'
@@ -100,6 +100,25 @@ const boxes = k => ({
     await set(k, d, user, Object.fromEntries(Object.entries(patch).filter(x => x[1])), `${air ? 'Flight' : 'Voyage'} ${l.voyage || l.service} taken from the schedules`); return say(`${air ? 'Flight' : 'Voyage'} ${l.voyage || l.service}, ETD ${l.etd}`)
   },
 })
+const openHouses = m => col('house').find({ 'master.id': m._id, state: { $ne: 'Cancelled' } }).sort({ _id: 1 }).toArray(), filled = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== null && v !== undefined && v !== ''))
+// Containers and packages of the houses go on the master. A box that several houses share becomes one line with the weights added up.
+async function fetchHouses(m, _, user) {
+  const houses = await openHouses(m); if (!houses.length) throw new Fail('Attach house shipments first')
+  const own = new Map((m.containers || []).filter(c => c.number).map(c => [c.number, c])), containers = [], packages = houses.flatMap(h => (h.packages || []).map(p => ({ ...p, house: link(h) })))
+  for (const h of houses) for (const c of h.containers || []) {
+    const twin = c.number && containers.find(x => x.number === c.number)
+    if (twin) Object.assign(twin, { weight: round(kg(twin) + kg(c)), weightUnit: 'kg', volume: round(m3(twin) + m3(c)), volumeUnit: 'm³', house: twin.house?.id === h._id ? twin.house : null }); else containers.push({ ...filled(own.get(c.number)), ...filled(c), house: link(h) }) // the master keeps what the house left empty, such as a seal
+  }
+  if (!containers.length && !packages.length) throw new Fail('The house shipments have no containers or packages')
+  const blank = Object.fromEntries(['voyageNo', 'vessel', 'shippingLine', 'flightNo', 'airline', 'originCountry', 'origin', 'originPort', 'destinationCountry', 'destination', 'destinationPort', 'etd', 'eta'].filter(f => !m[f]).map(f => [f, houses.find(h => h[f])?.[f]]).filter(x => x[1]))
+  await set('master', m, user, { ...blank, containers, packages }, `Containers and packages fetched from ${houses.length} house shipments`); return say(`${containers.length} container and ${packages.length} package lines fetched from ${houses.length} house shipment${houses.length > 1 ? 's' : ''}`)
+}
+// The master number is kept on each house as its MBL or MAWB reference.
+async function sendMbl(m, houses, user) {
+  if (!m.mbl) throw new Fail(`${m.ref} has no MBL or MAWB number yet`); let n = 0
+  for (const h of houses) { const f = { SEA: 'mblRef', AIR: 'mawbRef' }[h.transportMode]; if (f && h[f] !== m.mbl) { await set('house', h, user, { [f]: m.mbl }, `${f === 'mblRef' ? 'MBL' : 'MAWB'} ${m.mbl} taken from ${m.ref}`); n++ } }
+  return say(n ? `${m.mbl} set on ${n} house shipment${n > 1 ? 's' : ''}` : 'The number is already up to date')
+}
 // Shares each open charge of the master over its houses. The last house takes the rounding difference.
 async function adjustCharges(m, { kind, ratio }, user) {
   if (!kind || !ratio) throw new Fail('Choose the charges and the ratio'); if (m.invoiceFromMaster && kind === 'revenue') throw new Fail('This master invoices its houses itself')
@@ -167,8 +186,8 @@ chores.push(async () => { for (const d of await col('downloadReport').find({ exp
 
 export const EXTRA = {
   rateProvider: { fetchRates },
-  payment, pdc, asset, target, quote, house: boxes('house'),
-  master: { ...boxes('master'), adjustCharges, async clearPackages(d, _, user) { await set('master', d, user, { containers: [], packages: [] }, 'All packages deleted'); return say('All packages deleted') } },
+  payment, pdc, asset, target, quote, house: { ...boxes('house'), async syncMbl(d, _, user) { if (!d.master) throw new Fail('Attach this house to a master shipment first'); return sendMbl(await get('master', d.master.id), [d], user) } },
+  master: { ...boxes('master'), adjustCharges, fetchHouses, async syncMbl(d, _, user) { const houses = await openHouses(d); if (!houses.length) throw new Fail('Attach house shipments first'); return sendMbl(d, houses, user) }, async clearPackages(d, _, user) { await set('master', d, user, { containers: [], packages: [] }, 'All packages deleted'); return say('All packages deleted') } },
   proforma: { adjustDoc: adjustDoc('proforma'), pdcPay: pdcPay('proforma'), addCharges: addCharges('proforma', 'revenue'), rejectInvoice: refuse('proforma', 'Cancel') },
   bill: { adjustDoc: adjustDoc('bill'), pdcPay: pdcPay('bill'), addCharges: addCharges('bill', 'cost'), rejectDraft: refuse('bill', 'Cancelled'), async sendBill(d, _, user) { await chat('bill', d._id, user, 'log', `Sent to ${d.vendor?.name} at ${now()} (email simulated)`); return say('Sent to the vendor (email simulated)') } },
   sellTariff: tariff('sellTariff', 'sell'), buyTariff: tariff('buyTariff', 'buy'),

@@ -42,6 +42,7 @@ To use your own MongoDB or Atlas, set `MONGO_URL` in `.env`. See `.env.example` 
 - `server/features.js`: status rules, credit, payments, tax rules, warehouse, trips, e-documents
 - `server/extras.js`: assets, cheques, transfers, refunds, shared charges
 - `server/more.js`: import undo, Word reports, price lists, variants, card reservations, reversing entries, languages
+- `shared/xlsx.js`: writes Excel files; `shared/container.js`: container number check; `server/reset.js`: forgotten passwords
 - `server/docx.js`: reads and writes Word files; `server/access.js`: what groups allow
 - `shared/lang.js`: the built-in Arabic and German texts
 - `server/topup.js`: adds the lists and examples of newer versions to an existing database, once
@@ -78,6 +79,8 @@ Set `PUBLIC_URL` to the address customers use, so the payment page sends them ba
 ## Simulated or left out
 
 - Customers can pay an invoice with a dummy payment when `.env` has `DUMMY_PAYMENT=1`. No money moves, but the invoice is closed and the ledger is posted, with a reference that starts with `DUMMY-`. Remove the line before real use. An active Stripe connection switches it off.
+- A forgotten password is not reset by email. The request goes to the administrators, who create a one-time link and pass it on.
+- Lists are exported as CSV, because the import reads CSV. Reports are exported as Excel.
 - Emails, invitations and scheduled report mails are recorded, but nothing is sent. Scheduled reports are saved under ETL, Download Report.
 - Everything under "Connections" is simulated, and labelled so, until you add a connection with your own keys.
 - FHL and FWB texts are stored with each message; what is transmitted is the IATA ONE Record version.

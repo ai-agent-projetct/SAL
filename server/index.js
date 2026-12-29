@@ -12,6 +12,7 @@ import { applyGroups, guardRecord, limited } from './access.js'
 import { languageOf, printWord, wordReports } from './more.js'
 import { saveReport, startJobs } from './jobs.js'
 import { openApi } from './openapi.js'
+import { askReset, usePassword } from './reset.js'
 import { keyStatus } from './links.js'
 import { isImage, pdfScans, readScans } from './ocr.js'
 import { stripeHook } from './pay.js'
@@ -43,6 +44,9 @@ app.post('/api/login', async (req, res) => {
   await db.collection('sessions').insertOne({ _id: sha(token), user: user._id, expires: new Date(Date.now() + life) })
   res.cookie('sid', token, { ...cookie, maxAge: life }).json({ ok: true })
 })
+const slow = key => { const t = tries.get(key), again = t && Date.now() - t.at < 15 * 6e4; if (again && t.n >= 10) throw new Fail('Too many attempts. Wait 15 minutes and try again.', 429); if (tries.size > 5000) tries.clear(); tries.set(key, { n: again ? t.n + 1 : 1, at: again ? t.at : Date.now() }) }
+app.post('/api/forgot', (req, res) => { slow('reset ' + req.ip); askReset(req.body?.email, req.ip).catch(console.error); res.json({ ok: true }) }) // answers before it looks, so the time says nothing about the email
+app.post('/api/reset', async (req, res) => { slow('reset ' + req.ip); await usePassword(req.body?.token, req.body?.password, req.ip); res.clearCookie('sid', cookie).json({ ok: true }) })
 const expired = async u => { const days = num(await setting('passwordDays')); return days > 0 && !!u.passwordOn && u.passwordOn < addDays(today(), -days) }
 app.use('/api', async (req, _res, next) => {
   const key = /^Bearer (plk_[\w-]+)$/.exec(req.headers.authorization || '')?.[1]
