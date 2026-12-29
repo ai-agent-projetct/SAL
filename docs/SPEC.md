@@ -1,0 +1,78 @@
+# Portlane functional specification
+
+Fields, lists, buttons and menus are defined in `shared/schema.js`. This page describes the rules behind them.
+
+## Operating rules
+- House status choices follow the record: HBL Generated for sea and rail, HAWB Generated for air, HLR Generated for road and courier, Nomination Generated only with a nomination number.
+- Extra user rights: Approve any quote; Reopen closed jobs; Change completed or cancelled shipments. Administrators have all of them.
+- BL Upload and the bill Upload attach a file. An existing House BL No is reused, otherwise a record is created. The file content is not read.
+- Container Number (Operations, Configuration): filled from the container numbers on house and master shipments. States Available, In Use, Returned.
+- MAWB Stock: airline, serial number and count make a range. Lock creates the numbers with a check digit. Assign MAWB on an air master takes the next free one.
+- Master: Profitability opens the Shipment Profit Report for that master.
+- Quote: margin %, carrier comparison (Multi Carrier Quote), modes and legs (Multimodal Shipment), customer signature, Converted To.
+- Opportunity: Rate Request to vendors, vendor rates, Send for Pricing Approval, Approve Pricing.
+- Pro forma: Create Invoice gives a tax invoice number (INV/yyyy/n). Add Credit Note (RINV/yyyy/n) reverses lines and tax in proportion and settles the open amount first. Reset To Draft from Sent.
+- Bill: Disc.% per line, To Check with Set as Checked, permit and BOE references, terms template.
+- Target: monthly target lines, value split evenly, with actuals from shipments and quotes.
+- Reports: their own filters besides period and company. Shipment Analysis has rows, columns and measure, with Flip axis. Quote Analysis by Status reads the status change history. ETL reports can be kept under ETL, Download Report.
+- Import: a Reference column updates that record. Such imports are listed in Bulk Update History with source Excel.
+
+## Guided flow and proposed features
+The number in brackets is the feature number in the proposal document.
+
+### Status rules
+- Each status leads only to its next steps. Skipping needs the extra right Skip status steps and a reason.
+- Opportunity: Closed needs an outcome, Won or Lost, and a lost reason. An accepted quote closes its opportunity as Won.
+- House and service job: Completed needs charges. Job Close needs every revenue line invoiced and every cost line billed, or the right Close with open billing and a reason. Only Reopen closed jobs undoes it.
+- Pro forma: Draft, To Approve, Approved, Sent, Invoiced, Paid. Bill: Draft, Posted, Paid. A bill needs an attached file before it is posted (P32, setting billNeedsFile).
+- A booking stops when the customer is over the credit limit or credit days (P31, setting creditCheck). Finance sets both.
+- The name of an organization must be unique.
+
+### Screens
+- Process bar on every sales, shipment and billing record (P1). Action Centre with late items, approvals and activities (P3).
+- Milestone rules give each event a due date and can block a status (P2). A master and its houses share Loaded, Departed and Arrived (P14).
+- Air: HAWB and MAWB papers with an editable copy, special handling codes and a field check (P5), e-AWB messages (P6), CASS reconciliation (P7), number stock with usage (P8), weight-band rates and minimums (P9), carrier charges (P10).
+- Shipments: onward shipment for transshipment (P11), re-export right (P12), share with a branch (P13), prepaid or collect per charge (P15), loading plan, stuffing report and ground rent slabs (P17), several dangerous goods lines (P18), road quote (P19), print list by mode (P20), FIATA-style bill (P21), trips and warehouse stock (P38).
+- Carriers have booking, rate and tracking pages, opened from the process bar with the shipment filled in (P36).
+- Tariffs: one rate for several container types, with notes (P33).
+- Read Packing List and Read From Document turn a text PDF or pasted text into lines (P34). The user checks the text first.
+
+### Accounting
+- Receipts and payments with or without a job, allocation, post-dated cheques, voucher (P30). Journal entries. Inter-branch charges (P29).
+- Work in progress (P24, setting wipAccounting), unrealized exchange gain (P25), cash flow (P26), view currency and account group filter (P27), operation against accounting (P28).
+- GST split by place of supply, TDS, GST report (P39), Schedule III layouts (P40), e-invoice reference and code for India, Saudi Arabia, Malaysia, Philippines, Mexico and Brazil (P41, P42).
+
+### Portals, integration, security
+- Customer portal: quotes (accept or turn down), enquiry, tracking, shared documents, messages, invoices, carbon emissions (P22, P23). Vendor portal: rates and bills. A portal user sees only records of the own organization, and only files marked Shared.
+- Scheduled reports as PDF or CSV (P4). API keys with an access group, API description at /api/openapi.json, signed webhooks (P37).
+- Audit log, password rule and expiry, remove personal data of a person (P35).
+
+## Assets, cheques, taxes and lists
+
+- Asset, deferred expense and deferred revenue: straight line or declining, by month or year, with an optional first part-period. Confirm books the purchase and every line that is due; a daily task books the next ones. Set to Draft takes them out of the ledger again.
+- Post-dated cheque: Registered, Deposited, Done, Bounced or Returned. The invoice stays open until the cheque is Done. Cancelling its payment marks it Bounced.
+- Lock date: nothing dated on or before it can be posted, changed or cancelled. It cannot be in the future.
+- Payment: internal transfer between two bank or cash journals, refund of the unallocated part, back to draft, sent mark, bank match.
+- Tax: percentage, fixed amount per unit, or a group. A tax can be included in the price, be the base of the next tax, ignore earlier taxes, or be a reverse charge.
+- Freight Masters (Administration) change the lists of the whole program. A switched-off entry stays readable on old records but is no longer offered.
+- Volumetric weight uses the divisor of the transport mode; weights and volumes are converted with the units list.
+- Master: Adjust Charges shares its revenue or cost over the houses by weight, volume, packages, TEU or equally. The last house takes the rounding difference.
+- House: Assign Container splits one box from the count, Fetch Service copies vessel, voyage and dates from the next schedule of the route.
+- Invoice and bill: Add Charges brings in open charges, Adjust settles against open credit, Reject returns the charges.
+- Printed documents: multi-carrier (with or without tax) and multimodal quotations show one block with its own total per carrier or mode. A quotation shows percentage taxes only; the invoice calculates every kind.
+- Side menu: any page can be pinned. Pins are kept in the browser.
+
+## Connections to outside systems
+
+- Without an active connection every message keeps its simulated answer and says so. With one, a refusal or a lost answer is shown and never replaced by a simulated one.
+- A message is Queued (being checked, or the answer was lost), Accepted or Rejected. Check Status asks again; Portlane also asks every minute for three days. Send Again builds the message from the current record.
+- Carrier events update milestones every six hours. Dates typed by a person are not changed. Ports on the way do not count as origin or destination.
+- A customer pays an open invoice on the provider's page. The payment is booked once, after the provider confirms it. If the amount differs or the invoice changed, a note on the invoice asks finance to act.
+- A report schedule can upload its file to an SFTP folder. The file also stays under Download Report.
+- After the password, staff choose the company and the fiscal year. The year sets the default period of reports and dashboards.
+
+### Layout sent to an e-invoice provider
+
+`POST` to the address of the connection, as JSON: `version`, `country`, `type` (`invoice` or `credit_note`), `currency`, `originalNumber`, `originalReference`, `number`, `date`, `seller` and `buyer` (`name`, `taxNumber`, `registrationNumber`, `address`, `country`, buyer also `city`), `lines` (`description`, `quantity`, `price`, `amount`, `taxRate`, `serviceCode`), `taxable`, `tax`, `total`.
+
+Expected answer: `status` (`accepted`, `cleared`, `reported` or `pending`; anything else is a refusal), `id`, `reference`, `qr`, and `message` for a refusal. For `pending`, Portlane calls `GET address/id` until the status changes.

@@ -1,0 +1,41 @@
+// Adds the master lists, accounts and examples that newer versions need. Nothing that is already there is changed or removed,
+// so it is safe on a database with real work in it. It runs once per database, see the 'meta' collection.
+import { LISTS, MASTER_LIST } from '../shared/schema.js'
+import { col, db } from './db.js'
+import { addDays, addMonths, create, link, refreshFin, syncLists, today, update } from './core.js'
+
+const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']]
+export async function topUp() {
+  const mark = await db.collection('meta').findOne({ _id: 'topup-masters' }); if (mark) return syncLists()
+  const add = (k, body) => create(k, body, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true }), one = (k, q) => col(k).findOne(q)
+  const once = async (k, body, key = 'name') => await one(k, { [key]: body[key] }) || add(k, body)
+
+  for (const [k, n] of Object.entries(MASTER_LIST)) if (!await col(k).countDocuments({}, { limit: 1 })) for (const [code, name] of Array.isArray(LISTS[n]) ? LISTS[n].map(x => [null, x]) : Object.entries(LISTS[n])) await add(k, { code, name, active: true,
+    ...(k === 'transportModeM' && { modeType: code, rail: code === 'RAIL', allowRoute: code !== 'COU' }), ...(k === 'cargoTypeM' && { mode: { FCL: 'SEA', LCL: 'SEA', LSE: 'AIR', ULD: 'AIR', FTL: 'ROA', LTL: 'ROA', CR: 'COU' }[code], lwh: ['LCL', 'LSE', 'LTL'].includes(code), isPackage: !['FCL', 'FTL', 'ULD'].includes(code) }),
+    ...(['ratioTypeM', 'basisM'].includes(k) && { measure: LISTS.measure.includes(name) ? name : 'Shipment' }), ...(k === 'serviceModeM' && { mainCarriage: true }), ...(k === 'eventTypeM' && { publicVisible: true }), ...(k === 'documentTypeM' && { model: 'House Shipment' }) })
+  for (const [name, category, ratio] of [['kg', 'Weight', 1], ['lb', 'Weight', 0.45359237], ['t', 'Weight', 1000], ['m³', 'Volume', 1], ['ft³', 'Volume', 0.028316847], ['l', 'Volume', 0.001]]) await once('uom', { name, category, ratio, active: true })
+  const kg = link(await one('uom', { name: 'kg' })); for (const [name, mode, divided] of [['Air cargo', 'AIR', 6000], ['Road cargo', 'ROA', 3000], ['Sea cargo', 'SEA', 1000]]) await once('volumetric', { name, mode, divided, uom: kg, active: true })
+  for (const [name, mode, service] of [['Sea freight', 'SEA', false], ['Air freight', 'AIR', false], ['Road freight', 'ROA', false], ['Event logistics service', null, true]]) await once('freightProduct', { name, mode, service, active: true })
+  await once('productSpec', { name: 'Sea freight booking', product: link(await one('freightProduct', { name: 'Sea freight' })), model: 'House Shipment', json: '{"requires":["originPort","destinationPort"],"units":["TEU"]}', active: true })
+
+  const groups = await col('accountGroup').find().toArray(); for (const [code, name, accType] of ACCOUNTS) await once('account', { code, name, accType, group: link(groups.find(g => g.prefix === code[0])) }, 'code')
+  const acc = async code => link(await one('account', { code })), [bank, petty] = [await acc('1000'), await acc('1010')]
+  await col('journal').updateOne({ code: 'BNK', account: null }, { $set: { account: bank } }); const cash = await once('journal', { code: 'CSH', name: 'Petty cash', type: 'Cash', account: petty, active: true }, 'code')
+  const co = link(await one('company', {})), equity = await acc('3000'), partner = async (t, skip = 0) => link(await col('org').find({ partyTypes: t }).sort({ _id: 1 }).skip(skip).limit(1).next()), at = m => addMonths(today().slice(0, 8) + '01', m)
+  if (co && !await col('asset').countDocuments({}, { limit: 1 })) {
+    const model = async (k, name, patch) => { const m = await once(k, { name }); if (!m.count) await update(k, m._id, patch, null, { internal: true }); return link({ ...m }) }
+    const truck = await model('assetModel', 'Vehicle, 5 years', { method: 'Straight Line', count: 5, interval: '12', prorata: true }), prepaid = await model('deferredExpense', 'Insurance premium', { method: 'Straight Line', count: 12, interval: '1' }), later = await model('deferredRevenue', 'Annual storage contract', { method: 'Straight Line', count: 12, interval: '1' })
+    for (const m of await col('assetModel').find({ years: { $gt: 0 }, count: null }).toArray()) await update('assetModel', m._id, { method: 'Straight Line', count: m.years, interval: '12', prorata: true }, null, { internal: true })
+    // Bought with the opening capital, so the examples do not change the bank balance.
+    const base = { company: co, journal: link(await one('journal', { code: 'MISC' })) }, rows = [{ name: 'Flatbed truck', kind: 'Asset', assetModel: truck, acquired: at(-26), value: 48000, salvage: 6000, sourceAccount: equity }, { name: 'Forklift', kind: 'Asset', acquired: at(-14), value: 21000, method: 'Declining', factor: 0.4, count: 5, interval: '12', sourceAccount: equity }, { name: 'Office network equipment', kind: 'Asset', acquired: at(0), value: 7200, count: 36, interval: '1' }]
+    const old = (await col('assetModel').find({ cost: { $gt: 0 }, years: { $gt: 0 }, start: { $ne: null } }).toArray()).map(m => ({ name: m.name, kind: 'Asset', value: m.cost, acquired: m.start, count: m.years, interval: '12', prorata: true, sourceAccount: equity })) // the first version kept assets as models
+    for (const r of [...(old.length ? old : rows.slice(0, 2)), rows[2], { name: 'Cargo insurance, yearly premium', kind: 'Deferred Expense', expenseModel: prepaid, acquired: at(-4), value: 9600 }, { name: 'Empty case storage, one year', kind: 'Deferred Revenue', revenueModel: later, acquired: at(-3), value: 6000 }]) {
+      const a = await add('asset', { ...base, ...r }); if (r !== rows[2]) await update('asset', a._id, { state: 'Running' }, null, { internal: true, note: 'Confirmed' })
+    }
+  }
+  if (co && await col('org').countDocuments({ partyTypes: 'Customer' }) && !await col('pdc').countDocuments({}, { limit: 1 })) for (const [direction, who, skip, amount, no, days, state] of [['Receipt', 'Customer', 0, 1850, '004512', 12, 'Registered'], ['Receipt', 'Customer', 1, 940, '118830', -2, 'Deposited'], ['Payment', 'Vendor', 0, 1320, '200017', 20, 'Registered'], ['Receipt', 'Customer', 2, 610, '556104', -15, 'Returned']])
+    await add('pdc', { direction, partner: await partner(who, skip), amount, chequeNo: no, chequeDate: addDays(today(), days), date: addDays(today(), Math.min(0, days) - 10), company: co, state, reason: state === 'Returned' ? 'Signature did not match' : null })
+  if (cash && co && !await col('payment').countDocuments({ direction: 'Internal Transfer' }, { limit: 1 })) await add('payment', { direction: 'Internal Transfer', date: addDays(today(), -20), amount: 500, method: 'Bank transfer', journal: link(await one('journal', { code: 'BNK' })), toJournal: link(cash), company: co, reference: 'Petty cash', state: 'Posted' })
+  await syncLists(); for (const k of ['house', 'master', 'job']) for (const d of await col(k).find({}, { projection: { _id: 1 } }).toArray()) await refreshFin(k, d._id)
+  await db.collection('meta').updateOne({ _id: 'topup-masters' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}

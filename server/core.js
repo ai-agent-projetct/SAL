@@ -1,0 +1,390 @@
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { col, db, nextId } from './db.js'
+import { BOOKED, DIVISOR, LINK, LOCKED, MASTER_LIST, MEASURE, PORTAL_ROLES, UNITS, applyLists, defaultsFor, MODELS, SYSTEM, fieldOf, listEntries, visible } from '../shared/schema.js'
+
+export class Fail extends Error { constructor(msg, status = 400) { super(msg); this.status = status } }
+const local = () => new Date().toLocaleString('sv').replace(' ', 'T') // server's own time zone, as people type dates
+export const today = () => local().slice(0, 10)
+export const now = () => local().slice(0, 16)
+export const addDays = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10)
+export const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100
+export const num = v => (Number.isFinite(+v) ? +v : 0)
+const KG = { kg: 1, lb: 0.45359237, t: 1000 }, M3 = { 'm³': 1, 'ft³': 0.028316847, l: 0.001 }
+const kg = x => num(x.weight) * (UNITS[x.weightUnit] ?? KG[x.weightUnit] ?? 1), m3 = x => num(x.volume) * (UNITS[x.volumeUnit] ?? M3[x.volumeUnit] ?? 1)
+const total = (a, f) => round((a || []).reduce((s, x) => s + num(f(x)), 0))
+export const model = k => (Object.hasOwn(MODELS, k) ? MODELS[k] : (() => { throw new Fail('Unknown record type', 404) })())
+export const link = d => (d ? { id: d._id, name: d.display } : null)
+// Extra rights are ticked on the user record; administrators have them all.
+export const may = (user, right) => user?.role === 'Administrator' || !!user?.rights?.includes(right)
+// Other parts of the server add functions here; they run after every change with (kind, record, record before).
+export const hooks = []
+// These run on a new record just before it is saved: (kind, record).
+export const prepare = []
+export const setting = async code => (await col('setting').findOne({ code }))?.value ?? null
+export const unitsFor = (d, basis) => ({ 'Chargeable Weight': d.chargeable, 'Gross Weight': d.grossWeight, Volume: d.volume, Container: (d.containers || []).reduce((s, c) => s + num(c.count ?? 1), 0), TEU: (d.containers || []).reduce((s, c) => s + num(c.count ?? 1) * num(c.teu), 0), Package: d.packs }[MEASURE[basis] ?? basis] || 1)
+
+// ---------- depreciation and deferrals ----------
+const monthEnd = d => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).toISOString().slice(0, 10)
+export function addMonths(d, n) { const t = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1 + n, 1)).toISOString().slice(0, 10), end = monthEnd(t); return d === monthEnd(d) ? end : [t.slice(0, 8) + d.slice(8), end].sort()[0] } // the last day of a month stays the last day
+// The lines that spread an amount. Prorata makes the first line smaller and adds one at the end; the last line always takes what is left.
+export function spread({ value, salvage, method, factor, count, interval, first, prorata, prorataDate }) {
+  const total = round(num(value) - num(salvage)), step = num(interval) || 1, before = addMonths(first, -step), span = Date.parse(first) - Date.parse(before)
+  const part = prorata && prorataDate > before ? Math.max(0, Math.min(1, (Date.parse(first) - Date.parse(prorataDate)) / span)) : 1, n = Math.max(1, Math.round(num(count))) + (part < 1 ? 1 : 0), out = []; let left = total
+  for (let i = 0; i < n; i++) { const amount = i === n - 1 ? left : Math.min(left, round((method === 'Declining' ? left * num(factor) : total / Math.round(num(count))) * (i ? 1 : part))); left = round(left - amount); if (amount > 0) out.push({ date: addMonths(first, i * step), amount, cumulative: round(total - left), left }) }
+  return out
+}
+const KIND = { Asset: ['assetModel', '1500', '1510', '6300', '1000', 5, '12'], 'Deferred Expense': ['expenseModel', '1600', '1600', '6000', '5000', 12, '1'], 'Deferred Revenue': ['revenueModel', '2200', '2200', '4000', '4000', 12, '1'] }
+async function computeAsset(d, old) {
+  const [rel, ...rest] = KIND[d.kind], [own, against, expense, source, count, interval] = rest, t = d[rel] ? await col(MODELS.asset.fields[rel].opt).findOne({ _id: d[rel].id }) : null
+  if (d.state === 'Draft') {
+    if (!(num(d.value) > 0) || num(d.salvage) < 0 || num(d.salvage) > d.value) throw new Fail('The original value must be above zero and not below the part that is not depreciable')
+    for (const f of ['method', 'factor', 'count', 'interval', 'journal', 'assetAccount', 'depreciationAccount', 'expenseAccount', 'sourceAccount']) d[f] ??= t?.[f] ?? null
+    if (t?.prorata && old?.[rel]?.id !== t._id) d.prorata = true
+    d.method ??= 'Straight Line'; d.count ??= count; d.interval ??= interval; d.acquired ??= today(); d.first ??= d.interval === '12' ? `${d.acquired.slice(0, 4)}-12-31` : monthEnd(d.acquired); d.prorataDate ??= d.acquired
+    for (const [f, code] of [['assetAccount', own], ['depreciationAccount', against], ['expenseAccount', expense], ['sourceAccount', d.bill ? '5000' : source]]) d[f] ??= link(await col('account').findOne({ code }))
+    if (!Number.isInteger(d.count) || d.count < 1 || d.count > 600) throw new Fail('The number of recognitions must be between 1 and 600')
+    if (d.method === 'Declining' && !(d.factor > 0 && d.factor < 1)) throw new Fail('The declining factor must be between 0 and 1, for example 0.4')
+    if (d.first < d.acquired) throw new Fail('The first recognition cannot be before the acquisition date')
+    d.schedule = spread(d)
+  }
+  const on = ['Running', 'Closed'].includes(d.state); d.schedule = (d.schedule || []).map(l => ({ ...l, posted: on && l.date <= today() }))
+  const done = d.schedule.filter(l => l.posted); d.posted = done.length; d.residual = round(d.value - num(d.salvage) - total(done, l => l.amount)); d.bookValue = round(d.value - total(done, l => l.amount))
+  if (on) d.state = done.length === d.schedule.length ? 'Closed' : 'Running'
+}
+
+// ---------- closed periods ----------
+// What a record puts in the accounts up to a day. Payments made through a payment record are counted there, not on the invoice.
+function booked(k, d, to) {
+  if (!d) return []
+  const on = (date, ...x) => (date && date <= to ? [[date, ...x]] : []), id = x => x?.id ?? null
+  if (k === 'proforma' || k === 'bill') return d.booked ? [...on(d.date, d.total, d.taxTotal, num(d.tdsTotal), id(d.customer || d.vendor), id(d.company), (d.lines || []).map(l => [l.subtotal, id(l.charge), id(l.analytic)])), ...(d.payments || []).filter(p => !p.meta).flatMap(p => on(p.date, p.amount))] : []
+  if (k === 'payment') return d.state === 'Posted' ? on(d.date, d.amount, d.direction, id(d.partner), id(d.account), id(d.journal), id(d.toJournal), id(d.company)) : []
+  if (k === 'journalEntry') { const ls = (d.lines || []).map(l => [id(l.account), num(l.debit), num(l.credit)]); return d.state === 'Posted' ? [...on(d.date, ls), ...on(d.reverseOn, ls)] : [] }
+  if (k === 'interBranch') return ['Confirmed', 'Settled'].includes(d.state) ? [...on(d.date, d.amount, id(d.from), id(d.to)), ...on(d.settledOn, d.amount)] : []
+  if (k === 'asset') return ['Running', 'Closed'].includes(d.state) ? [...on(d.acquired, d.value, id(d.assetAccount), id(d.sourceAccount)), ...(d.schedule || []).flatMap(l => on(l.date, l.amount, id(d.expenseAccount), id(d.depreciationAccount)))] : []
+  return []
+}
+export async function guardLock(k, d, old) {
+  if (!['proforma', 'bill', 'payment', 'journalEntry', 'interBranch', 'asset'].includes(k)) return
+  const cos = [d, old].flatMap(x => [x?.company?.id, x?.from?.id, x?.to?.id]).filter(x => typeof x === 'number')
+  for (const l of await col('lockDate').find({ active: true, date: { $ne: null } }).sort({ date: -1 }).toArray()) if ((!l.company || cos.includes(l.company.id)) && JSON.stringify(booked(k, d, l.date)) !== JSON.stringify(booked(k, old, l.date))) throw new Fail(`The books are closed up to ${l.date}. Use a later date, or change the lock date under Accounting.`, 409)
+}
+
+// ---------- taxes ----------
+// Tax on one line and the net amount: a price can already include the tax. A reverse charge is reported by the buyer, so it adds nothing here.
+export function taxOf(tax, amount, qty, all = new Map()) {
+  let base = amount, net = amount, sum = 0
+  for (const t of tax?.method === 'Group' ? (tax.children || []).map(c => all.get(c.id)).filter(Boolean) : tax ? [tax] : []) {
+    if (t.reverse) continue
+    const b = t.ownBase ? amount : base, x = round(t.method === 'Fixed' ? num(t.rate) * qty : t.included ? b - b / (1 + num(t.rate) / 100) : b * num(t.rate) / 100)
+    sum += x; if (t.included) net -= x; if (t.affectBase) base += x
+  }
+  return { net: round(net), tax: round(sum) }
+}
+
+export const hash = (pw, salt = randomBytes(16).toString('hex')) => salt + ':' + scryptSync(String(pw), salt, 32).toString('hex')
+export const verify = (pw, stored) => {
+  if (!stored) return false
+  const [salt, h] = stored.split(':')
+  return timingSafeEqual(Buffer.from(h, 'hex'), scryptSync(String(pw), salt, 32))
+}
+
+// ---------- validation: only schema fields get in, coerced to their type ----------
+function coerce(f, v) {
+  if (v === undefined || v === null || v === '') return f.type === 'bool' ? false : null
+  switch (f.type) {
+    case 'num': case 'money': { const n = Number(v); if (!Number.isFinite(n)) throw new Fail(`${f.label} must be a number`); return n }
+    case 'bool': return v === true || v === 'true' || v === 'Yes' || v === '1'
+    case 'date': if (!/^\d{4}-\d\d-\d\d/.test(v) || Number.isNaN(Date.parse(String(v).slice(0, 10)))) throw new Fail(`${f.label} is not a valid date`); return String(v).slice(0, 10)
+    case 'dt': if (Number.isNaN(Date.parse(v))) throw new Fail(`${f.label} is not a valid date and time`); return String(v).slice(0, 16)
+    case 'rel': { const id = Number(v.id ?? v); if (!Number.isInteger(id)) throw new Fail(`${f.label}: choose a record from the list`); return { id, name: String(v.name ?? '') } }
+    case 'rels': return (Array.isArray(v) ? v : []).map(x => coerce({ ...f, type: 'rel' }, x))
+    case 'tags': return (Array.isArray(v) ? v : String(v).split(',')).map(x => String(x).trim()).filter(Boolean)
+    case 'sel': case 'radio': if (!listEntries(f.opt).some(([k]) => k === v)) throw new Fail(`${f.label}: "${v}" is not an option`); return v
+    case 'email': if (!/^\S+@\S+\.\S+$/.test(v)) throw new Fail(`${f.label} is not a valid email address`); return String(v).trim()
+    default: return String(v).slice(0, 20000)
+  }
+}
+export const cleanFields = (fields, body) => Object.fromEntries(fields.filter(f => f.key in (body || {})).map(f => [f.key, coerce(f, body[f.key])]))
+export function clean(m, body, internal = false) {
+  const out = cleanFields(Object.values(m.fields).filter(f => internal || !m.readonly.includes(f.key)), body)
+  for (const [k, l] of Object.entries(m.lines)) if (Array.isArray(body?.[k]) && (internal || !l.fixed || k === 'vendorRates')) out[k] = body[k].slice(0, 2000).map(r => ({ ...cleanFields(l.cols, r), ...(internal && r.meta ? { meta: r.meta } : {}) }))
+  return out
+}
+async function resolveRels(m, doc) { // take names from the database, never from the client
+  const jobs = []
+  const visit = (fields, o) => fields.forEach(f => { if (f.type === 'rel' && o[f.key]) jobs.push([f, o]); if (f.type === 'rels') (o[f.key] || []).forEach((_, i, list) => jobs.push([{ ...f, key: i }, list])) })
+  visit(Object.values(m.fields), doc)
+  for (const [k, l] of Object.entries(m.lines)) (doc[k] || []).forEach(r => visit(l.cols, r))
+  const want = {}
+  for (const [f, o] of jobs) (want[f.opt] ??= new Set()).add(o[f.key].id)
+  const found = Object.fromEntries(await Promise.all(Object.entries(want).map(async ([k, ids]) => [k, new Map((await col(k).find({ _id: { $in: [...ids] } }, { projection: { display: 1 } }).toArray()).map(d => [d._id, d]))])))
+  for (const [f, o] of jobs) { const d = found[f.opt].get(o[f.key].id); if (!d) throw new Fail(`${f.label}: that record no longer exists`); o[f.key] = link(d) }
+}
+
+// ---------- derived values ----------
+async function compute(k, d, old) {
+  if (k === 'asset') await computeAsset(d, old)
+  if (k === 'charge') { if (d.units === null || d.units === undefined) { const by = ['house', 'master', 'job'].find(p => d[p]); d.units = by && d.basis ? unitsFor(await col(by).findOne({ _id: d[by].id }) || {}, d.basis) : 1 } d.exRate ||= 1; d.amount = round(num(d.units) * num(d.rate) * d.exRate); d.description ||= d.charge?.name || 'Charge'; d.houseMaster = d.house ? (await col('house').findOne({ _id: d.house.id }, { projection: { master: 1 } }))?.master ?? null : null }
+  if (k === 'quote') {
+    for (const c of d.charges || []) c.amount = round(num(c.units) * num(c.sell))
+    const on = (d.charges || []).filter(c => c.include !== false)
+    const revenue = total(on, c => c.units * c.sell), cost = total(on, c => c.units * c.buy)
+    d.totals = { revenue, cost, profit: round(revenue - cost), margin: revenue ? round((revenue - cost) / revenue * 100) : 0 }
+    d.carrierAmounts = !d.multiCarrier ? [] : [...Map.groupBy(on.filter(c => c.carrier), c => c.carrier.id).values()].map(g => {
+      const r = total(g, c => c.units * c.sell), b = total(g, c => c.units * c.buy), { carrier, serviceType, incoterm, transitTime } = g[0]
+      return { carrier, serviceType, incoterm, transitTime, cost: b, revenue: r, profit: round(r - b), margin: r ? round((r - b) / r * 100) : 0 }
+    })
+    d.modeAmounts = !d.multimodalShipment ? [] : [...Map.groupBy(on, c => c.legMode || d.transportMode)].map(([mode, g]) => { const r = total(g, c => c.units * c.sell), b = total(g, c => c.units * c.buy); return { mode, cost: b, revenue: r, profit: round(r - b), margin: r ? round((r - b) / r * 100) : 0 } })
+  }
+  if (k === 'opportunity') for (const p of d.packages || []) { p.totalWeight = round(num(p.count ?? 1) * kg(p)); p.totalVolume = round(num(p.count ?? 1) * m3(p)) }
+  if (k === 'mawbStock') {
+    const from = Number(d.serial), n = num(d.count), w = String(d.serial ?? '').length; d.used = (d.numbers || []).filter(x => x.status === 'Used').length
+    d.toNo = d.serial && n > 0 && Number.isInteger(from) ? String(from + n - 1).padStart(w, '0') : null; d.range = d.toNo ? `${d.serial} to ${d.toNo}` : null
+  }
+  if (k === 'target') d.name ||= [d.agent?.name, d.from?.slice(0, 7), d.to?.slice(0, 7)].filter(Boolean).join(' ')
+  if (d.termsTemplate && !d.termsText) d.termsText = (await col('invoiceTerm').findOne({ _id: d.termsTemplate.id }))?.text ?? null
+  if (k === 'rateRequest') { for (const c of d.charges || []) c.amount = round(Math.max(num(c.units) * num(c.buy), num(c.minAmount))); d.total = total(d.charges, c => c.amount) }
+  if (k === 'proforma' || k === 'bill') {
+    const ids = [...new Set((d.lines || []).map(l => l.tax?.id).filter(Boolean))]
+    const taxes = new Map((await col('tax').find({ _id: { $in: ids } }).toArray()).map(t => [t._id, t])), kids = [...taxes.values()].flatMap(t => (t.method === 'Group' ? t.children || [] : [])).map(c => c.id).filter(id => !taxes.has(id)); let tax = 0
+    if (kids.length) for (const t of await col('tax').find({ _id: { $in: kids } }).toArray()) taxes.set(t._id, t)
+    for (const l of d.lines || []) { l.exRate ||= 1; l.qty ??= 1; const r = taxOf(taxes.get(l.tax?.id), round(num(l.qty) * num(l.price) * l.exRate * (1 - Math.min(100, Math.max(0, num(l.disc))) / 100)), num(l.qty) * l.exRate, taxes); l.subtotal = r.net; tax += r.tax }
+    d.untaxed = total(d.lines, l => l.subtotal); d.taxTotal = round(tax)
+    d.total = round(d.untaxed + d.taxTotal); d.paid = total(d.payments, p => p.amount)
+    if (k === 'bill') d.tdsTotal = round(d.untaxed * num(d.tdsRate) / 100)
+    d.due = round(d.total - d.paid - num(d.tdsTotal))
+    if (d.gstTax) { d.igst = d.gstTax === 'IGST' ? d.taxTotal : 0; d.cgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal / 2) : 0; d.sgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal - d.cgst) : 0 }
+    const [open, done] = k === 'bill' ? ['Posted', 'Paid'] : ['Invoiced', 'Paid']; if ([open, done].includes(d.state)) d.state = d.due <= 0 ? done : open // paid follows the money
+    d.booked = BOOKED[k].includes(d.state)
+  }
+  if (k === 'payment') { d.allocated = total(d.allocations, a => a.amount); d.unallocated = d.account || d.refundOf || d.direction === 'Internal Transfer' ? 0 : round(num(d.amount) - d.allocated - num(d.refunded)) }
+  if (k === 'journalEntry') d.total = total(d.lines, l => l.debit)
+  if (k === 'cass') { const n = r => (d.awbs || []).filter(a => a.result === r).length; d.lineCount = (d.awbs || []).length; d.matched = n('Matched'); d.differences = n('Different amount'); d.missing = n('Not found'); d.total = total(d.awbs, a => a.amount) }
+  if (k === 'carrierCharge') d.name ||= [d.carrier?.name, d.charge?.name].filter(Boolean).join(' · ')
+  if (k === 'sellTariff' || k === 'buyTariff') d.activeCharges = (d.charges || []).filter(c => c.active !== false).length
+  if (k === 'house' || k === 'master') {
+    d.teu = total(d.containers, c => num(c.count ?? 1) * num(c.teu)); d.truckCount = (d.trucks || []).length
+    if (k === 'house') { d.containerCount = total(d.containers, c => c.count ?? 1); d.lastMilestone = (d.milestones || []).filter(m => m.adt).sort((a, b) => a.adt.localeCompare(b.adt)).at(-1)?.event ?? null }
+    if (d.autoWeight) {
+      const all = d.containers?.length && ['FCL', 'FTL', 'ULD'].includes(d.cargoType) ? d.containers : d.packages || []
+      if (!all.length && ['containers', 'packages'].some(x => old?.[x]?.length)) d.packs = d.grossWeight = d.volume = 0 // the lines were cleared, so their totals go too
+      if (all.length) { d.packs = total(d.packages?.length ? d.packages : all, x => x.count); d.grossWeight = total(all, kg); d.volume = total(all, m3) }
+      d.volumetricWeight = round(num(d.volume) * (DIVISOR[d.transportMode] ? round(1e6 / DIVISOR[d.transportMode]) : d.transportMode === 'AIR' ? 166.67 : d.transportMode === 'ROA' ? 333 : 1000)) // kg per m³, from the cm³ per kg under Freight Masters
+      d.chargeable = Math.max(num(d.grossWeight), d.volumetricWeight)
+    }
+    if (k === 'house') d.hblNo ||= d.hawbNo || d.lrNo || null
+  }
+  const m = MODELS[k]
+  d.display = String(m.prefix ? d.ref : m.simple && d.code && ['port', 'location'].includes(k) ? `${d.name} (${d.code})` : d.name || d.description || `#${d._id}`)
+}
+function checkRequired(m, d) {
+  for (const key of m.required) { const f = m.fields[key], v = d[key]; if ((v === null || v === undefined || v === '') && visible(f.cond, d)) throw new Fail(`${f.label} is required`) }
+}
+// Checks on what people type; records the system makes itself skip them.
+async function checkTyped(k, d, old) {
+  const changed = (...ks) => ks.some(x => d[x] !== (old?.[x] ?? undefined) && d[x])
+  for (const [a, b, A, B] of [['etd', 'eta', 'ETD', 'ETA'], ['atd', 'ata', 'ATD', 'ATA']]) if (d[a] && d[b] && d[b] < d[a] && changed(a, b)) throw new Fail(`${B} cannot be before ${A}`)
+  if (k === 'house' || k === 'master') for (const f of ['atd', 'ata']) if (d[f] > today() && changed(f)) throw new Fail(`${f.toUpperCase()} cannot be in the future. Use ${f === 'atd' ? 'ETD' : 'ETA'} for a planned date.`)
+  if (k === 'org' && d.name && d.name !== old?.name && await col('org').findOne({ name: { $regex: `^\\s*${esc(d.name.trim())}\\s*$`, $options: 'i' }, _id: { $ne: old?._id ?? -1 } })) throw new Fail(`An organization called ${d.name} already exists`)
+  if (k === 'lockDate' && d.date > today()) throw new Fail('A lock date cannot be in the future')
+  if (k === 'payment' && d.direction === 'Internal Transfer' && (!d.journal || !d.toJournal || d.journal.id === d.toJournal.id)) throw new Fail('Choose two different bank or cash journals for a transfer')
+  if (k === 'productSpec' && d.json) try { JSON.parse(d.json) } catch { throw new Fail('The specification is not valid JSON') }
+  if (k === 'tax' && d.method === 'Group') { if (!d.children?.length) throw new Fail('Choose the taxes in this group'); if (await col('tax').findOne({ _id: { $in: d.children.map(c => c.id) }, method: 'Group' })) throw new Fail('A group cannot contain another group') }
+  if (k === 'webhook' && !/^https?:\/\/\S+$/.test(d.url || '')) throw new Fail('The address must start with http:// or https://')
+  if (k === 'connection') {
+    if (!/^[A-Z0-9_]{2,30}$/.test(d.code || '')) throw new Fail('The short code may have capital letters, digits and _ only. It is part of the key names in .env.')
+    if (await col('connection').findOne({ code: d.code, _id: { $ne: old?._id ?? -1 } })) throw new Fail(`The short code ${d.code} is already used`)
+    for (const f of ['baseUrl', 'tokenUrl']) if (d[f] && !(URL.canParse(d[f]) && (d[f].startsWith('https://') || process.env.WEBHOOK_ALLOW_PRIVATE === '1'))) throw new Fail('An address must start with https://')
+    if (d.headerName && !/^[\w-]{1,60}$/.test(d.headerName)) throw new Fail('A header name has letters, digits and - only'); if (d.kind === LINK.TRACK && !d.carrier) throw new Fail('Choose the carrier this tracking connection belongs to')
+  }
+  if (k === 'reportSchedule' && d.sftp && changed('sftp') && (await col('connection').findOne({ _id: d.sftp.id }))?.kind !== LINK.SFTP) throw new Fail(`${d.sftp.name} is not an SFTP connection`)
+  const no = k === 'master' ? 'mbl' : k === 'house' && d.directShipment ? 'masterNo' : null
+  if (no && d.transportMode === 'AIR' && changed(no)) await checkMawb(k, d, d[no])
+}
+async function checkMawb(k, d, no) {
+  const [, serial, digit] = /^\d{3}-?(\d{7})(\d)$/.exec(no) || []
+  if (!serial) throw new Fail('A MAWB number has 3 digits for the airline and 8 more, for example 176-12345675')
+  if (Number(serial) % 7 !== +digit) throw new Fail(`${no} is not a valid MAWB number: the check digit should be ${Number(serial) % 7}`)
+  for (const [x, f] of [['master', 'mbl'], ['house', 'masterNo']]) { const hit = await col(x).findOne({ [f]: no, state: { $ne: 'Cancelled' }, ...(x === k ? { _id: { $ne: d._id ?? -1 } } : {}) }); if (hit) throw new Fail(`${no} is already used on ${hit.ref}`) }
+  const stock = await col('mawbStock').findOne({ numbers: { $elemMatch: { number: no, status: 'Used', 'master.id': { $ne: k === 'master' ? d._id ?? -1 : -1 } } } }); if (stock) throw new Fail(`${no} is already used in ${stock.name}`)
+}
+async function makeRef(m, d) {
+  if (!m.prefix) return
+  const [y, mo] = (d.date || today()).split('-')
+  const pat = (typeof m.prefix === 'function' ? m.prefix(d) : m.prefix).replace('{y}', y).replace('{m}', mo)
+  const n = await nextId('ref:' + (m.key === 'bill' || d.moveType === 'Credit Note' ? pat : m.key))
+  d.ref = pat.replace(/\{n(\d)\}/, (_, w) => String(n).padStart(+w, '0'))
+}
+
+// ---------- records ----------
+export const chat = (k, id, user, type, text, extra = {}) => db.collection('chatter').insertOne({ model: k, id, type, text, user: user?.name || 'System', at: new Date().toISOString(), ...extra })
+
+export async function create(k, body, user, { internal = false, quiet = false, bulk = false } = {}) {
+  const m = model(k), d = clean(m, body, internal)
+  await resolveRels(m, d)
+  for (const [f, v] of Object.entries(defaultsFor(m))) d[f] ??= v
+  if (m.states) d.state = internal && m.states.includes(body.state) ? body.state : m.initial || m.states[0]
+  if (m.dateField && m.dateField === 'date') d.date ||= today()
+  if (m.fields.company && !d.company && user?.company && k !== 'connection') d.company = user.company // a connection without a company serves all of them
+  for (const f of ['salesAgent', 'responsible', 'raisedBy', 'assignedTo']) if (m.fields[f] && !d[f] && user?._id && !user.api && !PORTAL_ROLES.includes(user.role)) d[f] = { id: user._id, name: user.name }
+  for (const f of Object.values(m.fields)) if (f.type === 'radio' && !d[f.key]) d[f.key] = listEntries(f.opt)[0][0]
+  if (k === 'charge') await guardCharge(null, d)
+  if (k === 'bill') d.moveType = internal && body.moveType || 'Bill'
+  if (k === 'proforma') d.moveType = internal && body.moveType || 'Pro Forma'
+  if (k === 'user') await userRules(d, null)
+  checkRequired(m, d); if (!internal) await checkTyped(k, d)
+  d._id = await nextId('id:' + k); d.rev = 1; d.createdAt = body.createdAt && internal ? body.createdAt : now()
+  d.followers = user ? [user.name] : []
+  for (const f of prepare) await f(k, d)
+  await makeRef(m, d); await compute(k, d); await guardLock(k, d)
+  await col(k).insertOne(d)
+  if (!quiet) await chat(k, d._id, user, 'log', `${m.one} created`)
+  if (!bulk) await after(k, d)
+  return d
+}
+
+export async function update(k, id, body, user, { internal = false, note } = {}) {
+  const m = model(k), old = await get(k, id)
+  if (!internal && LOCKED[k]?.includes(old.state)) throw new Fail(`${old.display} is ${old.state.toLowerCase()} and cannot be edited`, 409)
+  if (!internal && body.rev !== undefined && body.rev !== old.rev) throw new Fail('Someone else changed this record. Reload it, then make your change again.', 409)
+  const patch = clean(m, body, internal)
+  await resolveRels(m, patch)
+  const d = { ...old, ...patch }
+  if (internal) for (const key of ['state', 'fin', 'houseCount']) if (key in body) d[key] = body[key]
+  if (k === 'charge') await guardCharge(internal ? null : old, d)
+  if (k === 'user') await userRules(d, old)
+  checkRequired(m, d); if (!internal) await checkTyped(k, d, old); await compute(k, d, old); await guardLock(k, d, old)
+  d.rev = old.rev + 1; d.updatedAt = now()
+  const r = await col(k).replaceOne({ _id: old._id, rev: old.rev }, d)
+  if (!r.matchedCount) throw new Fail('Someone else changed this record. Reload it, then make your change again.', 409)
+  const show = v => (v && typeof v === 'object' ? (Array.isArray(v) ? v.map(x => x?.name ?? x).join(', ') : v.name) : v === true ? 'Yes' : v === false ? 'No' : v ?? '')
+  const changes = [...Object.values(m.fields), SYSTEM.state].filter(f => f.type !== 'password' && show(old[f.key]) !== show(d[f.key])).map(f => ({ label: f.label, from: show(old[f.key]), to: show(d[f.key]) })).slice(0, 30)
+  if (note || changes.length) await chat(k, d._id, user, 'log', note || 'Updated', { changes })
+  await after(k, d, old)
+  return d
+}
+export async function get(k, id) {
+  model(k)
+  const d = await col(k).findOne({ _id: Number(id) })
+  if (!d) throw new Fail('This record does not exist or was deleted', 404)
+  return d
+}
+export async function remove(k, id, user) {
+  const d = await get(k, id)
+  if (LOCKED[k]?.includes(d.state)) throw new Fail(`${d.display} is ${d.state.toLowerCase()} and cannot be deleted`, 409)
+  if (k === 'user' && d._id === user._id) throw new Fail('You cannot delete your own account')
+  await guardLock(k, null, d)
+  if (k === 'charge' && (d.proforma || d.bill)) throw new Fail('This charge is already on an invoice or bill', 409)
+  const uses = await Promise.all(Object.values(MODELS).flatMap(m => Object.values(m.fields).filter(f => f.type === 'rel' && f.opt === k).map(async f => [m.label, await col(m.key).countDocuments({ [f.key + '.id']: d._id }, { limit: 100 })])))
+  const used = uses.filter(u => u[1])
+  if (used.length) throw new Fail(`Still used by ${used.slice(0, 3).map(u => `${u[1]} ${u[0]}`).join(', ')}. Remove those links first.`, 409)
+  await col(k).deleteOne({ _id: d._id })
+  await Promise.all([db.collection('chatter').deleteMany({ model: k, id: d._id }), k === 'user' && db.collection('sessions').deleteMany({ user: d._id })])
+  await audit('Record deleted', `${MODELS[k].one} ${d.display}`, user?.name || 'System')
+  await after(k, d, d)
+}
+export const audit = async (event, name, who, ip) => db.collection('m_auditLog').insertOne({ _id: await nextId('id:auditLog'), rev: 1, event, name, who, ip, createdAt: now(), display: event })
+
+async function guardCharge(old, d) {
+  if (old && (old.proforma || old.bill)) throw new Fail('This charge is already on an invoice or bill', 409)
+  if ([d.house, d.master, d.job].filter(Boolean).length !== 1) throw new Fail('Link the charge to one house shipment, master shipment or service job')
+}
+async function userRules(d, old) {
+  d.email = d.email?.toLowerCase()
+  if (await col('user').findOne({ email: d.email, _id: { $ne: old?._id ?? -1 } })) throw new Fail('Another user already has this email')
+  if (PORTAL_ROLES.includes(d.role)) { if (!d.org) throw new Fail(`Choose the ${d.role.toLowerCase()} this portal account belongs to`); d.rights = [] } else d.org = null
+  if (d.password) { if (d.password.length < 8 || !/[a-z]/i.test(d.password) || !/\d/.test(d.password)) throw new Fail('Use at least 8 characters for the password, with letters and numbers'); d.passwordOn = today(); d.pass = hash(d.password); if (old) await db.collection('sessions').deleteMany({ user: old._id }) }
+  delete d.password
+  if (old?.role === 'Administrator' && old.active && (d.role !== 'Administrator' || !d.active) && await col('user').countDocuments({ role: 'Administrator', active: true }) < 2) throw new Fail('Keep at least one active administrator')
+  if (old && !d.active) await db.collection('sessions').deleteMany({ user: old._id })
+}
+
+// Keep money and counts on the parent documents right after any change that affects them.
+async function after(k, d, old) {
+  const parents = new Set()
+  if (['charge', 'proforma', 'bill'].includes(k)) for (const x of [d, old]) for (const p of ['house', 'master', 'job']) if (x?.[p]) parents.add(p + ':' + x[p].id)
+  for (const p of parents) { const [pk, id] = p.split(':'); await refreshFin(pk, +id) }
+  if (k === 'house' && old && old !== d && old.master?.id !== d.master?.id) await col('charge').updateMany({ 'house.id': d._id }, { $set: { houseMaster: d.master ?? null } })
+  if (k === 'house' || k === 'master') await syncContainers(d, old)
+  if (k === 'house') for (const id of new Set([d.master?.id, old?.master?.id].filter(Boolean))) await col('master').updateOne({ _id: id }, { $set: { houseCount: await col('house').countDocuments({ 'master.id': id }) } })
+  if (k === 'master' && old && old !== d && !!old.invoiceFromMaster !== !!d.invoiceFromMaster) for (const h of await col('house').find({ 'master.id': d._id }).toArray()) await refreshFin('house', h._id)
+  for (const h of hooks) await h(k, d, old)
+}
+// The container list follows the container numbers typed on house and master shipments.
+async function syncContainers(d, old) {
+  const rows = x => [...(x?.containers || []), ...(x?.packages || [])].filter(c => c.number)
+  if (old && old !== d && JSON.stringify(rows(old)) === JSON.stringify(rows(d))) return
+  for (const name of new Set([...rows(d), ...rows(old)].map(c => c.number.trim()))) {
+    const uses = async k => (await col(k).find({ $or: [{ 'containers.number': name }, { 'packages.number': name }] }).toArray()).flatMap(x => rows(x).filter(c => c.number.trim() === name).map(c => ({ [k]: link(x), type: x.containers?.includes(c) ? c.type : null, sealNumber: c.sealNumber, count: c.count, teu: c.teu })))
+    const [housePackages, masterPackages, have] = await Promise.all([uses('house'), uses('master'), col('containerNumber').findOne({ name })]), linked = housePackages.length + masterPackages.length
+    const body = { housePackages, masterPackages, linked }
+    if (have) await update('containerNumber', have._id, { ...body, ...(have.state === 'Returned' ? {} : { state: linked ? 'In Use' : 'Available' }) }, null, { internal: true })
+    else if (linked) await create('containerNumber', { ...body, name, state: 'In Use' }, null, { internal: true, quiet: true })
+  }
+}
+// Freight Masters change the drop-down lists of the whole program.
+export async function syncLists() { applyLists(Object.fromEntries(await Promise.all([...Object.keys(MASTER_LIST), 'uom', 'volumetric'].map(async k => [k, await col(k).find().sort({ _id: 1 }).toArray()])))) }
+hooks.push(async k => { if (MASTER_LIST[k] || k === 'uom' || k === 'volumetric') await syncLists() })
+// One at a time, so the last refresh always sees every earlier write.
+let finQueue = Promise.resolve()
+export const refreshFin = (k, id) => { const r = finQueue.then(() => refresh(k, id)); finQueue = r.catch(() => {}); return r }
+async function refresh(k, id) {
+  const by = { [k + '.id']: id }
+  const [ch, docs, bills, doc] = await Promise.all([col('charge').find(by).toArray(), col('proforma').find({ ...by, state: { $ne: 'Cancel' } }).toArray(), col('bill').find({ ...by, state: { $ne: 'Cancelled' } }).toArray(), col(k).findOne({ _id: id })])
+  if (!doc) return
+  const pf = docs.filter(d => d.booked), bl = bills.filter(d => d.booked), rev = ch.filter(c => c.kind === 'revenue'), cost = ch.filter(c => c.kind === 'cost'), sign = b => (/Note$/.test(b.moveType) ? -1 : 1)
+  const viaMaster = k === 'house' && doc.master && !!(await col('master').findOne({ _id: doc.master.id }))?.invoiceFromMaster // the master invoices for this house
+  const fin = { estRev: total(rev, c => c.amount), estCost: total(cost, c => c.amount), actRev: total(pf, p => sign(p) * p.untaxed), actCost: total(bl, b => sign(b) * b.untaxed), dueRev: total(pf, p => sign(p) * p.due), paidRev: total(pf, p => sign(p) * p.paid), paidCost: total(bl, b => sign(b) * b.paid), dueCost: total(bl, b => sign(b) * b.due), uninvoiced: viaMaster ? 0 : rev.filter(c => !c.proforma).length, unbilled: cost.filter(c => !c.bill).length,
+    margin: 0, marginPct: 0, recMargin: 0, recMarginPct: 0, toApprove: docs.length - pf.length, notInvoiced: pf.filter(p => p.moveType === 'Pro Forma' && !p.invoiced).length, toPost: bills.length - bl.length, charges: ch.length + docs.length + bills.length }
+  fin.margin = round(fin.estRev - fin.estCost); fin.marginPct = fin.estRev ? round(fin.margin / fin.estRev * 100) : 0; fin.recMargin = round(fin.paidRev - fin.paidCost); fin.recMarginPct = fin.paidRev ? round(fin.recMargin / fin.paidRev * 100) : 0
+  const billing = !fin.charges ? 'No charges' : fin.uninvoiced || fin.toApprove || fin.notInvoiced ? 'Invoice pending' : fin.unbilled || fin.toPost ? 'Bill pending' : fin.dueRev > 0 || fin.dueCost > 0 ? 'Payment pending' : 'Settled'
+  await col(k).updateOne({ _id: id }, { $set: { fin, billing } })}
+
+// ---------- search ----------
+const OPS = { is: v => v, not: v => ({ $ne: v }), has: v => ({ $regex: esc(v), $options: 'i' }), gte: v => ({ $gte: v }), lte: v => ({ $lte: v }), set: () => ({ $nin: [null, '', false] }), unset: () => ({ $in: [null, '', false] }) }
+const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+function tokens(o, user) {
+  return JSON.parse(JSON.stringify(o, (_, v) => (v === '$me' ? user._id : v === '$today' ? today() : v === '$month' ? { $regex: '^' + today().slice(0, 7) } : v)))
+}
+const path = (f, key) => (f.type === 'rel' ? key + '.name' : key)
+export function buildQuery(m, { q, named = [], custom = [], domain = {}, company } = {}, user) {
+  const and = []
+  if (q) and.push({ $or: ['ref', 'state', ...Object.values(m.fields).filter(f => ['text', 'area', 'email', 'rel', 'sel', 'tags'].includes(f.type)).map(f => path(f, f.key))].map(p => ({ [p]: { $regex: esc(q), $options: 'i' } })) })
+  for (const n of named) { const f = m.filters.find(x => x[0] === n); if (f) and.push(tokens(f[1], user)) }
+  for (const { field, op, value } of custom) {
+    const f = Object.hasOwn(m.fields, field) || Object.hasOwn(SYSTEM, field) ? fieldOf(m, field) : null
+    if (!f || !Object.hasOwn(OPS, op)) throw new Fail('Unknown filter')
+    const v = ['num', 'money'].includes(f.type) ? Number(value) : f.type === 'bool' ? value === true || value === 'true' : String(value ?? '')
+    and.push({ [path(f, field)]: OPS[op](v) })
+  }
+  for (const [k, v] of Object.entries(domain)) {
+    const base = k.replace(/\.id$/, ''), f = fieldOf(m, base)
+    if (!f || v === Object(v)) throw new Fail('Unknown filter')
+    and.push({ [k]: v })
+  }
+  if (company && m.fields.company) and.push({ 'company.id': { $in: [Number(company), null] } })
+  return and.length ? { $and: and } : {}
+}
+export async function search(k, opt, user) {
+  const m = model(k), where = buildQuery(m, opt, user), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
+  const sf = opt.sort && fieldOf(m, opt.sort.field), sort = sf ? { [path(sf, opt.sort.field)]: opt.sort.dir === -1 ? -1 : 1, _id: -1 } : m.simple ? { name: 1 } : { _id: -1 }
+  const proj = { projection: { pass: 0, keyHash: 0, secret: 0 } }, find = (w, n, s = 0) => col(k).find(w, proj).sort(sort).skip(s).limit(n).toArray()
+  if (opt.groupBy) {
+    const f = fieldOf(m, opt.groupBy); if (!f) throw new Fail('Unknown group')
+    const p = path(f, opt.groupBy); let vals = await col(k).distinct(p, where)
+    const slice = ['date', 'dt'].includes(f.type)
+    if (slice) vals = [...new Set(vals.filter(Boolean).map(v => v.slice(0, 7)))].sort().reverse()
+    if (opt.groupBy === 'state') vals = m.states.filter(s => opt.allGroups || vals.includes(s))
+    if (f.type !== 'tags' && opt.groupBy !== 'state' && !vals.includes(null) && await col(k).countDocuments({ $and: [where, { [p]: null }] }, { limit: 1 })) vals.push(null)
+    if (f.type === 'tags') vals = [null, ...vals.filter(Boolean)]
+    const groups = await Promise.all(vals.slice(0, 60).map(async v => {
+      const w = { $and: [where, v === null && f.type === 'tags' ? { $or: [{ [p]: null }, { [p]: { $size: 0 } }] } : { [p]: slice && v ? { $regex: '^' + v } : v }] }
+      const [count, rows] = await Promise.all([col(k).countDocuments(w), find(w, Math.min(limit, 40))])
+      return { value: v, count, rows }
+    }))
+    return { groups: groups.filter(g => g.count || opt.allGroups), total: await col(k).countDocuments(where) }
+  }
+  const [rows, count] = await Promise.all([find(where, limit, skip), col(k).countDocuments(where)])
+  return { rows, total: count }
+}

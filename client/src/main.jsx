@@ -1,0 +1,86 @@
+import '@fontsource/barlow/400.css'; import '@fontsource/barlow/500.css'; import '@fontsource/barlow/600.css'; import '@fontsource/barlow-condensed/600.css'
+import './style.css'
+import { Component, useEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { HIDDEN, LISTS, MASTER_LIST, MENUS, MODELS, REPORT_LABELS } from '../../shared/schema.js'
+import { api, chosenYear, go, store, titleOf, today, useRoute } from './api.js'
+import { Actions, Dash, Report } from './dash.jsx'
+import { Form } from './form.jsx'
+import { List } from './list.jsx'
+import { Portal } from './portal.jsx'
+import { Print } from './print.jsx'
+import { Btn, Ctx, Icon, Item, Menu, Modal } from './ui.jsx'
+
+const ITEMS = MENUS.flatMap(s => s.groups.flatMap(g => g[1].filter(i => i[1]).map(i => ({ label: i[0], to: i[1], section: s }))))
+const Mark = () => <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M7 16h18" stroke="currentColor" strokeWidth="2.5" /><circle cx="7" cy="16" r="3.500" fill="currentColor" /><circle cx="25" cy="16" r="3.500" fill="var(--amber)" /></svg>
+
+function Login({ onDone }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const submit = async e => { e.preventDefault(); setBusy(true); setError(''); try { await api('login', Object.fromEntries(new FormData(e.target))); onDone() } catch (x) { setError(x.message); setBusy(false) } }
+  return <main className="login"><form onSubmit={submit}><h1><Mark />Portlane</h1><p>Freight for live events, from quote to final bill.</p><label>Email<input name="email" type="email" autoComplete="username" required autoFocus /></label><label>Password<input name="password" type="password" autoComplete="current-password" required /></label>{error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={busy}>{busy ? 'Signing in' : 'Sign in'}</button></form>
+    <Art /></main>
+}
+const Art = () => <div className="login-art" aria-hidden="true">{[['JEA', 'HAM', 'SEA', 0.62], ['DXB', 'LHR', 'AIR', 0.35], ['RTM', 'BCN', 'ROA', 0.8], ['SIN', 'SYD', 'SEA', 0.2]].map(([a, b, m, at]) => <div className="route big" key={a}><div><b>{a}</b></div><div className="track" style={{ '--at': at }}><i /><em><Icon n={m} size={26} /></em></div><div><b>{b}</b></div></div>)}</div>
+
+const asYear = y => (y ? { id: y._id, name: y.name, from: y.from, to: y.to } : null)
+// After the password: which company and which year to work in. The last choice is already filled in.
+function Workplace({ me, onDone }) {
+  const last = store.get('company', me.user.company?.id ?? ''), y = chosenYear(), t = today()
+  const submit = e => { e.preventDefault(); const v = new FormData(e.target); onDone(v.get('company') && +v.get('company'), asYear(me.years.find(x => x._id === +v.get('year')))) }
+  return <main className="login"><form onSubmit={submit}><h1><Mark />Welcome, {me.user.name.split(' ')[0]}</h1><p>Choose where you work today. You can change both at the top of every page.</p><label>Company<select name="company" autoFocus defaultValue={me.companies.some(c => c._id === last) ? last : ''}><option value="">All companies</option>{me.companies.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}</select></label><label>Fiscal year<select name="year" defaultValue={(me.years.find(x => x._id === y?.id) || me.years.find(x => x.from <= t && x.to >= t))?._id ?? ''}><option value="">Calendar year</option>{me.years.map(x => <option key={x._id} value={x._id}>{x.name}</option>)}</select></label><button className="btn primary">Continue</button></form><Art /></main>
+}
+
+function Password({ forced, onClose, onDone }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const submit = async e => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); if (v.password !== v.again) return setError('The two new passwords are not the same'); setBusy(true); setError(''); try { await api('password', v); onDone() } catch (x) { setError(x.message) } finally { setBusy(false) } }
+  const form = <form className="portal-form one" onSubmit={submit}>{forced && <p>Your password has expired. Choose a new one to continue.</p>}<label>Current password<input name="old" type="password" autoComplete="current-password" required autoFocus /></label><label>New password<input name="password" type="password" autoComplete="new-password" minLength={8} required /></label><label>New password again<input name="again" type="password" autoComplete="new-password" required /></label><p className="muted">At least 8 characters, with letters and numbers. Other devices are signed out.</p>{error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={busy}>Change password</button></form>
+  return forced ? <main className="page narrow"><h1>New password</h1>{form}</main> : <Modal title="Change password" onClose={onClose}>{form}</Modal>
+}
+function Palette({ onClose, fail }) {
+  const [q, setQ] = useState(''), [docs, setDocs] = useState([]), [i, setI] = useState(0)
+  useEffect(() => { if (q.trim().length < 2) return setDocs([]); let on = true; const t = setTimeout(() => Promise.all(['house', 'master', 'job', 'quote', 'org', 'proforma', 'bill'].map(k => api(`names/${k}?q=${encodeURIComponent(q)}`).then(r => r.slice(0, 4).map(x => ({ label: x.name, to: `m/${k}/${x.id}`, kind: MODELS[k].one }))))).then(r => on && setDocs(r.flat()), fail), 200); return () => { on = false; clearTimeout(t) } }, [q])
+  const words = q.toLowerCase().split(/\s+/), menu = ITEMS.filter(x => words.every(w => `${x.section.label} ${x.label}`.toLowerCase().includes(w))).slice(0, q ? 8 : 10).map(x => ({ ...x, kind: x.section.label })), all = [...menu, ...docs], pick = x => { onClose(); go(x.to) }
+  return <Modal title="Go to" onClose={onClose}><input className="big-input" autoFocus placeholder="Page, shipment, quote, customer" aria-label="Search everything" value={q} onChange={e => { setQ(e.target.value); setI(0) }} onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); setI(Math.min(all.length - 1, i + 1)) } if (e.key === 'ArrowUp') { e.preventDefault(); setI(Math.max(0, i - 1)) } if (e.key === 'Enter' && all[i]) pick(all[i]) }} /><ul className="results">{all.map((x, n) => <li key={x.to + x.kind}><button className={n === i ? 'on' : ''} onMouseEnter={() => setI(n)} onClick={() => pick(x)}>{x.label}<span>{x.kind}</span></button></li>)}{!all.length && <li className="muted">No match</li>}</ul></Modal>
+}
+function Side({ section, path, filter, onPick }) {
+  const [q, setQ] = useState(''), [pins, setPins] = useState(() => store.get('pins', [])); useEffect(() => setQ(''), [section.key])
+  const here = ITEMS.find(i => i.to === path + (filter ? `?f=${filter}` : '')) || ITEMS.find(i => i.section === section && i.to.split('?')[0] === path), pinned = here && pins.includes(here.to), toggle = () => { const p = pinned ? pins.filter(x => x !== here.to) : [...pins, here.to]; store.set('pins', p); setPins(p) }, mine = ITEMS.filter((i, n) => pins.includes(i.to) && ITEMS.findIndex(x => x.to === i.to) === n)
+  return <nav className="side" aria-label={section.label}><h2>{section.label}</h2>{here && <button type="button" className="pin" aria-pressed={!!pinned} onClick={toggle}><Icon n="star" size={16} /><span>{pinned ? 'Unpin' : 'Pin'} {here.label}</span></button>}{ITEMS.filter(i => i.section === section).length > 14 && <input type="search" placeholder="Find a page" aria-label="Find a page" value={q} onChange={e => setQ(e.target.value)} />}<div className="side-scroll">{mine.length > 0 && !q && <div><h3>Pinned</h3>{mine.map(i => <a key={i.to} href={'#/' + i.to} onClick={onPick}>{i.label}</a>)}</div>}{section.groups.map(([title, items], n) => { const list = items.filter(i => !q || (i[1] && i[0].toLowerCase().includes(q.toLowerCase()))); return list.length > 0 && <div key={n}>{title && <h3>{title}</h3>}{list.map(([l, to], j) => (to ? <a key={to + j} href={'#/' + to} aria-current={to.split('?')[0] === path && (!filter || !to.includes('?') || new URLSearchParams(to.split('?')[1]).get('f') === filter) ? 'page' : undefined} onClick={onPick}>{l}</a> : <h4 key={l}>{l.slice(1)}</h4>))}</div> })}</div></nav>
+}
+class Guard extends Component { state = {}; static getDerivedStateFromError(e) { return { e } } componentDidCatch(e) { console.error(e) } render() { return this.state.e ? <div className="empty" role="alert"><strong>This screen could not be shown.</strong><p>Your saved data is safe. Reload the page to continue.</p><Btn onClick={() => location.reload()}>Reload</Btn></div> : this.props.children } }
+
+function App() {
+  const [me, setMe] = useState(undefined), [toasts, setToasts] = useState([]), [company, setCompany] = useState(store.get('company', '')), [theme, setTheme] = useState(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')), [palette, setPalette] = useState(false), [drawer, setDrawer] = useState(false), [pass, setPass] = useState(false), route = useRoute(), n = useRef(0), [last, setLast] = useState('dashboard')
+  const [year, setYear] = useState(chosenYear), [entering, setEntering] = useState(false), pickCompany = v => { store.set('company', v); setCompany(v) }, pickYear = y => { store.set('year', y); setYear(y) }
+  const load = () => api('me').then(d => { Object.assign(LISTS, d.lists); for (const k of Object.keys(HIDDEN)) delete HIDDEN[k]; Object.assign(HIDDEN, d.hidden); if (d.years) { const old = chosenYear(), y = asYear(d.years.find(x => x._id === old?.id)); if (JSON.stringify(old) !== JSON.stringify(y)) pickYear(y); if (!d.companies.some(c => c._id === store.get('company', ''))) pickCompany('') } setMe(d) }, e => { if (e.message === 'Sign in to continue') setMe(null); else toast(e.message, 'bad') })
+  const toast = (text, tone) => { const id = ++n.current; setToasts(t => [...t.slice(-3), { id, text, tone }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), tone ? 8000 : 3500) }
+  useEffect(() => { load(); const out = () => setMe(null), key = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette(p => !p) } }; addEventListener('signed-out', out); addEventListener('keydown', key); return () => { removeEventListener('signed-out', out); removeEventListener('keydown', key) } }, [])
+  useEffect(() => { document.documentElement.dataset.theme = theme; store.set('theme', theme) }, [theme])
+  const parts = route.parts, base = parts.slice(0, 2).join('/')
+  const section = useMemo(() => { const own = MENUS.find(s => s.key === last), has = s => s?.groups.some(g => g[1].some(i => i[1]?.split('?')[0] === base)); return has(own) ? own : MENUS.find(has) || own || MENUS[0] }, [base, last])
+  useEffect(() => { setLast(section.key) }, [section]); useEffect(() => { document.title = `${titleOf(parts) || 'Home'} · Portlane` }, [base])
+  useEffect(() => { if (me && !me.portal && !route.path) go('d/actions', true) }, [me, route.path])
+  const ctx = { user: me?.user, me, company, toast, fail: e => toast(e.message, 'bad'), refresh: load }
+  const toaster = <div className="toasts" aria-live="polite">{toasts.map(t => <div key={t.id} className={t.tone}>{t.text}</div>)}</div>
+  if (me === undefined) return <>{<div className="loading" role="status">Loading</div>}{toaster}</>
+  if (!me) return <><Login onDone={() => { setEntering(true); load() }} />{toaster}</>
+  if (me.mustChange) return <><Password forced onDone={load} />{toaster}</>
+  if (entering && !me.portal) return <><Workplace me={me} onDone={(c, y) => { pickCompany(c); pickYear(y); setEntering(false) }} />{toaster}</>
+  const out = <Item onClick={async () => { try { await api('logout', {}); go('', true); setMe(null) } catch (e) { ctx.fail(e) } }}>Sign out</Item>, change = <Item onClick={() => setPass(true)}>Change password</Item>, passDialog = pass && <Password onClose={() => setPass(false)} onDone={() => { setPass(false); toast('Password changed') }} />
+  const shade = <Btn icon={theme === 'dark' ? 'sun' : 'moon'} kind="ghost" aria-label={theme === 'dark' ? 'Light mode' : 'Dark mode'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />, account = <Menu icon="user" title="Account" align="right"><div className="who-am"><b>{me.user.name}</b><span>{me.user.role}</span></div>{change}{out}</Menu>
+  if (me.portal) return <Ctx value={ctx}><Guard key={route.key}><Portal parts={parts} query={route.query} mark={<Mark />} tools={<>{shade}{account}</>} /></Guard>{passDialog}{toaster}</Ctx>
+  const [type, a, b] = parts
+  if (type === 'print' && MODELS[a]) return <Ctx value={ctx}><Guard key={`${a}/${b}/${route.query.doc}`}><Print k={a} id={b} name={route.query.doc} /></Guard>{toaster}</Ctx>
+  const screen = type === 'm' && Object.hasOwn(MODELS, a) ? (b ? <Form k={a} id={b} query={route.query} /> : <List k={a} query={route.query} />) : type === 'r' && REPORT_LABELS[a] ? <Report name={a} query={route.query} /> : type === 'd' ? (a === 'actions' ? <Actions /> : <Dash name={a} />) : <div className="empty"><strong>That page does not exist.</strong><a href="#/d/shipment">Go to the dashboard</a></div>
+  return <Ctx value={ctx}><div className={`shell ${drawer ? 'open' : ''}`}>
+    <nav className="rail" aria-label="Sections"><a className="logo" href="#/d/shipment" aria-label="Portlane home"><Mark /></a>{MENUS.map(s => <a key={s.key} href={'#/' + s.home} aria-current={s === section ? 'true' : undefined} onClick={() => setLast(s.key)}><Icon n={s.icon} size={20} /><span>{s.label}</span></a>)}</nav>
+    <Side filter={route.query.f} section={section} path={base} onPick={() => setDrawer(false)} />{drawer && <button className="scrim" aria-label="Close menu" onClick={() => setDrawer(false)} />}
+    <div className="work"><header className="top"><span className="burger"><Btn icon="menu" kind="ghost" aria-label="Menu" onClick={() => setDrawer(true)} /></span><div className="crumb"><span>{section.label}</span><b>{titleOf(parts)}</b></div><button className="jump" onClick={() => setPalette(true)}><Icon n="search" size={15} /><span>Go to page or record</span><kbd>Ctrl K</kbd></button><span className="grow" />
+      <select className="company" aria-label="Company" value={company} onChange={e => pickCompany(e.target.value && +e.target.value)}><option value="">All companies</option>{me.companies.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}</select>
+      {me.years.length > 0 && <select className="company year" aria-label="Fiscal year" value={year?.id ?? ''} onChange={e => pickYear(asYear(me.years.find(y => y._id === +e.target.value)))}><option value="">Calendar year</option>{me.years.map(y => <option key={y._id} value={y._id}>{y.name}</option>)}</select>}
+      <Menu icon="chat" title={`Conversations (${me.messages.length})`} align="right"><h3>Conversations</h3><div className="scroll">{me.messages.map(x => <Item key={x._id} onClick={() => go(`m/${x.model}/${x.id}`)}><span className="msg"><b>{x.user}</b>{x.text.slice(0, 90)}</span></Item>)}{!me.messages.length && <p className="muted">No messages yet</p>}</div></Menu>
+      <Menu icon="help" title="Support ticket" align="right"><Item onClick={() => go('m/ticket/new')}>Raise a ticket</Item><Item onClick={() => go('m/ticket')}>View tickets</Item></Menu>
+      <a className="btn ghost sq badge" href="#/m/activity?f=My Activities" aria-label={`${me.activities} open activities`} title="My activities"><Icon n="bell" size={16} />{me.activities > 0 && <i>{me.activities}</i>}</a>
+      {shade}{account}</header>      <main id="main"><Guard key={type === 'm' ? route.key : `${route.key}|${year?.id}`}>{screen}</Guard></main></div></div>{palette && <Palette fail={ctx.fail} onClose={() => setPalette(false)} />}{passDialog}{toaster}</Ctx>
+}
+createRoot(document.getElementById('root')).render(<App />)
