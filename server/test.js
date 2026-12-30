@@ -5,7 +5,7 @@ import { close, col, connect, db } from './db.js'
 import { clean, create, get, link, remove, search, today, update } from './core.js'
 import { parseCsv, toCsv } from '../shared/csv.js'
 import { ACTIONS, importRows, runAction } from './actions.js'
-import { REPORTS, journal, report } from './reports.js'
+import { REPORTS, journal, report, targets } from './reports.js'
 import { behind, dashboard, dropFavourite, favourites, periods, saveFavourite } from './dash.js'
 import { indexes, seed } from './seed.js'
 
@@ -34,6 +34,7 @@ await ok('all reports and dashboards run', async () => {
   await Promise.all(Object.keys(REPORTS).map(async k => { const r = await report(k, { from: '2020-01-01' }); assert.ok(r.title && r.cols.length && Array.isArray(r.rows), k) }))
   // every filter on every report, one at a time
   await Promise.all(Object.entries(REPORT_PARAMS).flatMap(([k, ps]) => ps.map(async f => { const v = f.type === 'sel' ? (listEntries(f.opt)[1] || listEntries(f.opt)[0])[0] : 1; const r = await report(k, { from: '2020-01-01', [f.key]: v }); assert.ok(Array.isArray(r.rows), `${k} ${f.key}`) })))
+  const ts = await targets(null); assert.ok(ts.length && ts.every(t => t.target.revenue > 0 && t.actual.revenue > 0))
   await Promise.all(['shipment', 'quote', 'booking', 'onboarding'].map(x => dashboard(x, {}, admin)))
 })
 await ok('dashboards: View lists exactly the records a row counts, under every search', async () => {
@@ -46,6 +47,8 @@ await ok('dashboards: View lists exactly the records a row counts, under every s
   const card = async k => Object.fromEntries((await dashboard('quote', { s: {} }, admin)).items.find(c => c.key === k).rows.map(r => [r.name[0], r.nums[0]])), was = await card('outcome'), won = await col('quote').findOne({ state: 'Accepted', convertedTo: { $nin: [null, ''] } }), put = state => col('quote').updateOne({ _id: won._id }, { $set: { state } })
   for (const st of ['Sent', 'Rejected']) { await put(st); assert.deepEqual(await card('outcome'), { ...was, 'Converted as Booking': was['Converted as Booking'] - 1 }) } await put('Accepted')
   const before = (await card('status')).Draft || 0; await put('Vendor Rate Submitted'); assert.equal((await card('status')).Draft, before + 1); assert.equal((await card('status'))['Vendor Rate Submitted'], undefined); await put('Accepted')
+  // a chip taken off in a View list leaves the counted records as they are
+  const cm = { named: ['Current Month'] }, tot = (await dashboard('quote', { s: cm }, admin)).items[0].value, left = async o => (await search('quote', { limit: 1 }, admin, (await behind({ name: 'quote', ...o }, 'quote', admin)).extra)).total; assert.equal(await left({ s: cm, chips: {} }), tot); assert.ok(await left({ s: {}, chips: cm }) === tot && tot < await left({ s: {} }))
   // filters of one group add up, groups narrow each other
   const total = async s => (await dashboard('quote', { s }, admin)).items[0].value, [d, a, both] = [await total({ named: ['Draft'] }), await total({ named: ['Accepted'] }), await total({ named: ['Draft', 'Accepted'] })]; assert.equal(d + a, both); assert.ok(await total({ named: ['Draft', 'My Quotes'] }) <= d)
   assert.deepEqual(periods(['m12', 'q1', 'y2025']), [['2025-12-01', '2026-01-01'], ['2025-01-01', '2025-04-01']]); assert.deepEqual(periods(['y2026', 'y2025']), [['2026-01-01', '2027-01-01'], ['2025-01-01', '2026-01-01']])

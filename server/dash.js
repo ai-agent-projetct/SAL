@@ -116,8 +116,9 @@ export async function dashboard(name, { s, company } = {}, user) {
   return { s, favs, items: [...HEAD[name](ds), ...CARDS[name].map(c => ({ key: c.key, title: c.title, w: c.w, charts: c.charts, sizes: !!c.sizes, plain: !!c.plain, heads: c.heads, cols: c.cols, rows: rowsOf(c, ds, x) }))] }
 }
 // The records behind one row, or behind the whole dashboard when no card is named. Goes with a normal list search.
-export async function behind({ name, card, key, s }, k, user) {
-  if (spec(name).model !== k) throw new Fail('Unknown dashboard'); const and = [await searchWhere(name, s, user)]
+// `s` is the search the row was counted with and always applies. `chips` is what is left of it in the list, and can only narrow further.
+export async function behind({ name, card, key, s, chips }, k, user) {
+  if (spec(name).model !== k) throw new Fail('Unknown dashboard'); const and = [await searchWhere(name, s, user), await searchWhere(name, chips, user)]
   if (card) { const c = CARDS[name].find(c => c.key === card); if (!c || typeof key !== 'string' || (c.split.keys && !c.split.keys.includes(key))) throw new Fail('Unknown dashboard row'); and.push(c.base.where, await c.split.where(key, await lookups(name))) }
   return { extra: { $and: and }, ...archived(s) }
 }

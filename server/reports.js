@@ -324,7 +324,7 @@ export async function report(key, query) {
 }
 // ---------- target vs actual ----------
 export async function targets(company) {
-  const ts = await all('target', own(company)), got = await Promise.all(ts.map(t => targetActual(t, ['all'], () => [t.from || '0000', t.to || '9999'])))
+  const ts = await all('target', own(company)), got = await Promise.all(ts.map(async t => (await targetActual(t, ['all'], () => [t.from || '0000', t.to || '9999']))[0]))
   return ts.map((t, i) => ({ name: nm(t.agent), period: `${t.from || ''} to ${t.to || ''}`, open: at('target', t), target: Object.fromEntries(Object.keys(got[i]).map(k => [k, num(t[k])])), actual: got[i] }))
 }
 

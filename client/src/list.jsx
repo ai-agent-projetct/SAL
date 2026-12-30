@@ -19,13 +19,13 @@ export function List({ k, query }) {
   const [view, setView] = useState(() => (linked ? 'list' : store.get('view.' + k, m.views[0]))), [cols, setCols] = useState(() => store.get('cols.' + k, m.columns)), [picked, setPicked] = useState(new Set()), [dialog, setDialog] = useState(null)
   const domain = useMemo(() => { try { return JSON.parse(query.d || '{}') } catch { return {} } }, [query.d])
   useEffect(() => { const t = setTimeout(() => { setQ(typed); setPage(0) }, 250); return () => clearTimeout(t) }, [typed])
-  const opt = { q, named, custom, domain, company, sort, ...(dash && { dash: { name: dash.name, card: dash.card, key: dash.key, s: dash.s } }) }, kanbanKey = m.kanbanBy || (m.states ? 'state' : m.groupBy[0]), by = view === 'kanban' ? groupBy || kanbanKey : view === 'list' ? groupBy : ''
+  const opt = { q, named, custom, domain, company, sort, ...(dash && { dash: { name: dash.name, card: dash.card, key: dash.key, s: dash.s, chips: dash.chips } }) }, kanbanKey = m.kanbanBy || (m.states ? 'state' : m.groupBy[0]), by = view === 'kanban' ? groupBy || kanbanKey : view === 'list' ? groupBy : ''
   const shape = view + by, { data: got, loading, error, reload } = useLoad(async () => ({ shape, ...(['calendar', 'activity'].includes(view) ? { rows: [], total: null } : await api(`m/${k}/search`, { ...opt, groupBy: by, skip: page * PAGE, limit: PAGE })) }), [k, view, by, page, JSON.stringify(opt)])
   const data = got?.shape === shape ? got : null // rows fetched for another view or grouping do not fit this one
   const rows = data?.rows || data?.groups?.flatMap(g => g.rows) || [], write = can(user, k), creatable = can(user, k, 'create') && !m.noCreate && (!dash || dash.chart)
   const open = d => { lastList.k = k; lastList.ids = [...new Set(rows.map(r => r._id))]; m.editable ? setDialog({ edit: d._id }) : go(`m/${k}/${d._id}${dash ? '?dash=' + encodeURIComponent(JSON.stringify(dash)) : ''}`) }
-  const setSearch = s => { setPage(0); setDash({ ...dash, s }) }, theirs = dash?.s?.named || []
-  const flip = n => { if (theirs.includes(n)) return setSearch({ ...dash.s, named: theirs.filter(x => x !== n) }); setPage(0); setNamed(x => (x.includes(n) ? x.filter(y => y !== n) : [...x, n])) }, addCustom = (...c) => { setPage(0); setCustom(x => [...x.filter(y => !c.some(z => z.field === y.field && z.op === y.op)), ...c]) }
+  const setSearch = s => { setPage(0); setDash({ ...dash, chips: s }) }, shown = dash?.chips || dash?.s, theirs = shown?.named || []
+  const flip = n => { if (theirs.includes(n)) return setSearch({ ...shown, named: theirs.filter(x => x !== n) }); setPage(0); setNamed(x => (x.includes(n) ? x.filter(y => y !== n) : [...x, n])) }, addCustom = (...c) => { setPage(0); setCustom(x => [...x.filter(y => !c.some(z => z.field === y.field && z.op === y.op)), ...c]) }
   const pickView = v => { store.set('view.' + k, v); setView(v); setPage(0) }
   const setFav = list => { store.set('fav.' + k, list); toast('Favourites updated') }
   const exportCsv = async all => { try { const r = all ? (await api(`m/${k}/search`, { ...opt, limit: 5000 })).rows : rows.filter(r => picked.has(r._id)); const fs = cols.map(c => fieldOf(m, c)); download(`${m.label}.csv`, toCsv([fs.map(f => f.label), ...r.map(d => cols.map((c, i) => { const v = valueAt(d, c); return isNum(fs[i]) ? v ?? '' : show(fs[i], v) }))])); toast(`${r.length} rows exported`) } catch (e) { fail(e) } }
@@ -42,7 +42,7 @@ export function List({ k, query }) {
         {parent && <a className="btn ghost" href={`#/m/${parent}/${domain[parent + '.id']}`}>Back to {MODELS[parent].label.toLowerCase()}</a>}</div>
       <div className="searchbox"><Icon n="search" size={16} />
         {Object.entries(domain).map(([key, v]) => <span className="chip" key={key}>{label(fieldOf(m, key.replace('.id', '')))}: {key.endsWith('.id') ? rows[0] && valueAt(rows[0], key.replace('.id', '.name')) || '…' : v === null ? 'Not set' : listLabel(fieldOf(m, key)?.opt, v)}<button aria-label="Remove filter" onClick={() => go('m/' + k)}>×</button></span>)}
-        {dash?.s && !dash.chart && <Chips name={dash.name} s={dash.s} set={setSearch} />}
+        {shown && !dash.chart && <Chips name={dash.name} s={shown} set={setSearch} />}
         {named.map(n => <span className="chip" key={n}>{n}<button aria-label={`Remove ${n}`} onClick={() => flip(n)}>×</button></span>)}
         {custom.map((c, i) => <span className="chip" key={i}>{fieldOf(m, c.field).label} {OPS(fieldOf(m, c.field)).find(o => o[0] === c.op)?.[1]} {isDate(fieldOf(m, c.field)) ? date(c.value) : String(c.value ?? '')}<button aria-label="Remove filter" onClick={() => setCustom(x => x.filter((_, j) => j !== i))}>×</button></span>)}
         {groupBy && <span className="chip group">By {fieldOf(m, groupBy).label}<button aria-label="Remove grouping" onClick={() => setGroupBy('')}>×</button></span>}
