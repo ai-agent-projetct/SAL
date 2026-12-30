@@ -103,10 +103,10 @@ function Blocks({ m, k, id, seen, rec, edit, set, blocks, buttons }) {
 // What is wrong with a value from a file, before it goes into a table.
 const pickOf = (c, v) => listEntries(c.opt).find(([key, label]) => [key, label].some(x => String(x).toLowerCase() === v.trim().toLowerCase()))?.[0]
 const wrongCell = (c, v) => (isNum(c) && !Number.isFinite(+v.replace(/,/g, '')) ? `${c.label}: "${v}" is not a number` : ['date', 'dt'].includes(c.type) && (!/^\d{4}-\d\d-\d\d/.test(v) || Number.isNaN(Date.parse(v))) ? `${c.label}: write the date as 2026-01-31` : c.type === 'sel' && pickOf(c, v) === undefined ? `${c.label}: "${v}" is not in the list` : '')
-const auto = (c, r) => (c.key === 'amount' && 'sell' in r ? n0(r.units) * n0(r.sell) : c.key === 'amount' && 'buy' in r ? Math.max(n0(r.units) * n0(r.buy), n0(r.minAmount)) : c.key === 'subtotal' ? n0(r.qty ?? 1) * n0(r.price) * (n0(r.exRate) || 1) * (1 - n0(r.disc) / 100) : null)
+const auto = (c, r) => (c.key === 'amount' && 'sell' in r ? n0(r.units) * n0(r.sell) : c.key === 'amount' && 'buy' in r ? Math.max(n0(r.units) * n0(r.buy), n0(r.minAmount)) : c.key === 'subtotal' ? n0(r.qty ?? 1) * n0(r.price) * (n0(r.exRate) || 1) * (1 - n0(r.disc) / 100) : c.key === 'unitPrice' ? n0(r.price) * (n0(r.exRate) || 1) : null)
 function Lines({ l, rows, edit, set, buttons }) {
   const [extra, setExtra] = useState(false), { toast, fail } = useApp(), cols = l.hide && !extra ? l.cols.slice(0, l.hide) : l.cols, file = useRef()
-  const change = (i, key, v) => set(rows.map((r, j) => (j === i ? { ...r, [key]: v } : r))), derived = c => ['amount', 'subtotal'].includes(c.key), only = l.fixed ? ['selected'] : null
+  const change = (i, key, v) => set(rows.map((r, j) => (j === i ? { ...r, [key]: v } : r))), derived = c => ['amount', 'subtotal', 'unitPrice', 'taxAmt'].includes(c.key), only = l.fixed ? ['selected'] : null
   const simple = l.cols.filter(c => c.type !== 'rels' && !derived(c))
   const [bad, setBad] = useState(null)
   const upload = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return

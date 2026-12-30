@@ -8,7 +8,16 @@ import { addDays, addMonths, create, link, refreshFin, syncLists, today, update 
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
 export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
-export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth() }
+export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh() }
+async function seventh() { // a pro forma is now sent before it is approved, so the sent ones of before were approved already
+  if (await db.collection('meta').findOne({ _id: 'topup-7' })) return
+  await col('proforma').updateMany({ state: 'Sent', booked: true }, { $set: { state: 'Approved' } })
+  for (const k of ['proforma', 'bill']) for (const d of await col(k).find({ baseCurrency: null }).toArray()) {
+    const from = k === 'bill' && !d.salesAgent && ['house', 'master', 'job'].find(p => d[p]), job = from && await col(from).findOne({ _id: d[from].id }), x = round => Math.round((+round || 0) * 100) / 100
+    await col(k).updateOne({ _id: d._id }, { $set: { baseCurrency: 'USD', totalCur: !d.currency || d.currency.name === 'USD' ? d.total : x(d.total / (d.lines?.[0]?.exRate || 1)), lines: (d.lines || []).map(l => ({ ...l, unitPrice: x(l.price * (l.exRate || 1)), currency: l.currency ?? d.currency ?? null })), ...(job?.salesAgent ? { salesAgent: job.salesAgent } : {}), ...(k === 'bill' && d.booked && !d.label ? { label: d.ref } : {}) } })
+  }
+  await db.collection('meta').updateOne({ _id: 'topup-7' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
 async function sixth() { // list columns of master shipments, and the lorry receipt number that rail shipments use
   if (await db.collection('meta').findOne({ _id: 'topup-6' })) return
   for (const m of await col('master').find({ baseCurrency: null }).toArray()) await col('master').updateOne({ _id: m._id }, { $set: { baseCurrency: 'USD', truckCount: m.trucks?.length || 0, containerCount: (m.containers || []).reduce((n, c) => n + (+(c.count ?? 1) || 0), 0) } })

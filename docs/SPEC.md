@@ -11,7 +11,8 @@ Fields, lists, buttons and menus are defined in `shared/schema.js`. This page de
 - Master: Profitability opens the Shipment Profit Report for that master.
 - Quote: margin %, carrier comparison (Multi Carrier Quote), modes and legs (Multimodal Shipment), customer signature, Converted To.
 - Opportunity: Rate Request to vendors, vendor rates, Send for Pricing Approval, Approve Pricing.
-- Pro forma: Create Invoice gives a tax invoice number (INV/yyyy/n). Add Credit Note (RINV/yyyy/n) reverses lines and tax in proportion and settles the open amount first. Reset To Draft from Sent.
+- Pro forma: Send by Email moves To Approve to Sent, Approve moves it to Approved. It counts in the accounts from Approved on. Create Invoice gives a tax invoice number (INV/yyyy/n). Add Credit Note (RINV/yyyy/n) reverses lines and tax in proportion and settles the open amount first. Reset To Draft from Sent.
+- Bill: Send by Email moves a draft to Sent, then Approve posts it and Reject makes it a draft again with the reason. Confirm still posts a draft directly. Auto-Complete copies the lines of another bill. Lines and lists show the document currency next to the company currency (USD).
 - Bill: Disc.% per line, To Check with Set as Checked, permit and BOE references, terms template.
 - Target: monthly target lines, value split evenly, with actuals from shipments and quotes.
 - Reports: their own filters besides period and company. Shipment Analysis has rows, columns and measure, with Flip axis. Quote Analysis by Status reads the status change history. ETL reports can be kept under ETL, Download Report.
@@ -24,7 +25,7 @@ The number in brackets is the feature number in the proposal document.
 - Each status leads only to its next steps. Skipping needs the extra right Skip status steps and a reason.
 - Opportunity: Closed needs an outcome, Won or Lost, and a lost reason. An accepted quote closes its opportunity as Won.
 - House and service job: Completed needs charges. Job Close needs every revenue line invoiced and every cost line billed, or the right Close with open billing and a reason. Only Reopen closed jobs undoes it.
-- Pro forma: Draft, To Approve, Approved, Sent, Invoiced, Paid. Bill: Draft, Posted, Paid. A bill needs an attached file before it is posted (P32, setting billNeedsFile).
+- Pro forma: To Approve, Sent, Approved, Invoiced, Paid. Bill: Draft, Sent, Posted, Paid. A bill needs an attached file before it is posted (P32, setting billNeedsFile).
 - A booking stops when the customer is over the credit limit or credit days (P31, setting creditCheck). Finance sets both.
 - The name of an organization must be unique.
 

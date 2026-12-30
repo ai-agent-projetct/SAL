@@ -41,7 +41,7 @@ async function convert(q, user, k, extra = {}) {
   await set('quote', q, user, { convertedTo: [q.convertedTo, d.ref].filter(Boolean).join(', ') }, `Converted to ${d.ref}`)
   return open(k, d)
 }
-export const LINE = c => ({ charge: c.charge, description: c.description, uom: c.basis, exRate: c.exRate, qty: c.units, price: c.rate, tax: c.tax, ppcc: c.ppcc })
+export const LINE = c => ({ charge: c.charge, description: c.description, uom: c.basis, exRate: c.exRate, qty: c.units, price: c.rate, currency: c.currency, tax: c.tax, ppcc: c.ppcc })
 
 const invoice = by => async (d, _, user) => {
   if (by === 'house' && d.master) { const m = await get('master', d.master.id); if (m.invoiceFromMaster) throw new Fail(`${m.ref} is set to invoice from the master shipment`, 409) }
@@ -71,7 +71,7 @@ const makeBill = by => async (d, _, user) => {
   return open('bill', last, groups.size > 1 ? `${groups.size} bills created` : undefined)
 }
 export async function billFor(org, cs, by, d, user, extra = {}) {
-  const bill = await create('bill', { vendor: link(org), vendorAddress: org.address, chargeFrom: { house: 'House', master: 'Master', job: 'Service Job' }[by], [by]: link(d), quote: d.quote, company: d.company, accountingDate: extra.date || today(), dueDate: addDays(extra.date || today(), 30), currency: cs[0]?.currency, lines: cs.map(LINE), ...extra }, user, { internal: true })
+  const bill = await create('bill', { vendor: link(org), vendorAddress: org.address, chargeFrom: { house: 'House', master: 'Master', job: 'Service Job' }[by], [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, accountingDate: extra.date || today(), dueDate: addDays(extra.date || today(), 30), currency: cs[0]?.currency, lines: cs.map(LINE), ...extra }, user, { internal: true })
   for (const c of cs) await update('charge', c._id, { bill: link(bill) }, user, { internal: true })
   return bill
 }
@@ -335,7 +335,7 @@ const BASIC = {
   },
   org: { async sendOnboarding(d, _, user) { if (!d.email) throw new Fail('Add an email address first'); await set('org', d, user, { state: 'Onboarding Form Sent', onboardingSent: num(d.onboardingSent) + 1 }, `Onboarding form sent to ${d.email} (email simulated)`); return { message: 'Onboarding form sent (email simulated)' } }, receiveOnboarding: move('org', 'Onboarding Form Received', 'Onboarding form received') },
   proforma: {
-    async sendInvoice(d, _, user) { await set('proforma', d, user, { sentOn: now(), ...(d.state === 'Approved' ? { state: 'Sent' } : {}) }, 'Sent by email (simulated)'); return { message: 'Sent to the customer (email simulated)' } },
+    async sendInvoice(d, _, user) { if (!d.lines?.length) throw new Fail('Add at least one charge line first'); await set('proforma', d, user, { sentOn: now(), ...(d.state === 'To Approve' ? { state: 'Sent' } : {}) }, 'Sent by email (simulated)'); return { message: 'Sent to the customer (email simulated)' } },
     async approveInvoice(d, _, user) { if (!d.lines?.length) throw new Fail('Add at least one charge line first'); await set('proforma', d, user, { state: 'Approved' }, 'Approved'); return { message: 'Approved. Create the invoice next.' } },
     async resetProforma(d, _, user) { if (d.paid) throw new Fail('This pro forma has payments'); await set('proforma', d, user, { state: 'To Approve' }, 'Reset to draft'); return { message: 'Pro forma can be edited again' } },
     async createInvoice(d, _, user) { const y = today().slice(0, 4), eCountry = await eCountryOf(d), invoiceNo = `INV/${y}/${String(await nextId(`ref:INV/${y}`)).padStart(5, '0')}`; await set('proforma', d, user, { state: 'Invoiced', invoiceNo, invoicedOn: today(), invoiced: true, eCountry }, `Tax invoice ${invoiceNo} created`); return { message: `Tax invoice ${invoiceNo} created` } },    async creditNote(d, { amount, reason }, user) {
@@ -351,7 +351,9 @@ const BASIC = {
     async post(d, _, user) { if (!d.lines?.length) throw new Fail('Add at least one line first'); if (!d.dueDate) throw new Fail('Set the due date first')
       if (d.moveType === 'Bill' && await setting('billNeedsFile') === 'Yes' && !await db.collection('files').countDocuments({ $or: [{ model: 'bill', id: d._id }, ...(d.billRequest ? [{ model: 'vendorBillRequest', id: d.billRequest.id }] : [])] })) throw new Fail('Attach the vendor invoice first: use the paper clip beside the messages')
       if (d.moveType === 'Bill' && d.reference && await setting('uniqueBillRef') !== 'No') { const twin = await col('bill').findOne({ _id: { $ne: d._id }, moveType: 'Bill', 'vendor.id': d.vendor?.id, reference: d.reference, state: { $in: ['Posted', 'Paid'] } }); if (twin) throw new Fail(`${d.vendor.name} already sent bill ${d.reference}: see ${twin.ref}`, 409) }
-      await set('bill', d, user, { state: 'Posted' }, 'Posted'); return { message: 'Bill posted' } },
+      await set('bill', d, user, { state: 'Posted', label: d.label || d.ref }, 'Posted'); return { message: 'Bill posted' } },
+    approveBill: (d, p, user) => ACTIONS.bill.post(d, p, user),
+    async rejectSent(d, { reason }, user) { if (!reason) throw new Fail('Give a reason'); await set('bill', d, user, { state: 'Draft', rejectReason: reason }, `Rejected: ${reason}`); return { message: 'Rejected. The bill is a draft again.' } },
     payment: payNow('bill'),
     async debitNote(d, { amount, reason }, user) {
       const a = await reversible('bill', d, amount)
@@ -366,6 +368,11 @@ const BASIC = {
       }
       if (!n) throw new Fail('This vendor has no outstanding debits')
       await set('bill', d, user, { payments }, 'Outstanding debits allocated'); return { message: `${n} debit note${n > 1 ? 's' : ''} allocated` }
+    },
+    async autoComplete(d, { bill }, user) {
+      if (!bill) throw new Fail('Choose the bill to copy from'); if (d.lines?.length) throw new Fail('This bill already has lines. Delete them first.')
+      const b = await get('bill', bill.id); if (!b.lines?.length) throw new Fail(`${b.ref} has no lines`)
+      await set('bill', d, user, { currency: b.currency, lines: b.lines.map(({ charge, description, exRate, currency, analytic, analyticTags, qty, price, disc, tax }) => ({ charge, description, exRate, currency, analytic, analyticTags, qty, price, disc, tax })) }, `Lines copied from ${b.ref}`); return { message: `Lines copied from ${b.ref}` }
     },
     async resetDraft(d, _, user) { if (d.paid) throw new Fail('This bill has payments'); await set('bill', d, user, { state: 'Draft' }, 'Reset to draft'); return { message: 'Bill is a draft again' } },
     async setChecked(d, _, user) { await set('bill', d, user, { toCheck: false }, 'Set as checked'); return { message: 'Bill is checked' } },

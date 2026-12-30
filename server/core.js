@@ -162,12 +162,13 @@ async function compute(k, d, old) {
     const ids = [...new Set((d.lines || []).map(l => l.tax?.id).filter(Boolean))]
     const taxes = new Map((await col('tax').find({ _id: { $in: ids } }).toArray()).map(t => [t._id, t])), kids = [...taxes.values()].flatMap(t => (t.method === 'Group' ? t.children || [] : [])).map(c => c.id).filter(id => !taxes.has(id)); let tax = 0
     if (kids.length) for (const t of await col('tax').find({ _id: { $in: kids } }).toArray()) taxes.set(t._id, t)
-    for (const l of d.lines || []) { l.exRate ||= 1; l.qty ??= 1; const r = taxOf(taxes.get(l.tax?.id), round(num(l.qty) * num(l.price) * l.exRate * (1 - Math.min(100, Math.max(0, num(l.disc))) / 100)), num(l.qty) * l.exRate, taxes); l.subtotal = r.net; l.taxAmt = r.tax; tax += r.tax }
+    for (const l of d.lines || []) { l.exRate ||= 1; l.qty ??= 1; const r = taxOf(taxes.get(l.tax?.id), round(num(l.qty) * num(l.price) * l.exRate * (1 - Math.min(100, Math.max(0, num(l.disc))) / 100)), num(l.qty) * l.exRate, taxes); l.subtotal = r.net; l.taxAmt = r.tax; l.unitPrice = round(num(l.price) * l.exRate); l.currency ??= d.currency ?? null; tax += r.tax }
     d.untaxed = total(d.lines, l => l.subtotal); d.taxTotal = round(tax)
     const exact = round(d.untaxed + d.taxTotal); if (!old?.booked && !d.reversalOf) d.rounded = await roundingOf(d.cashRounding, exact) // a booked document keeps the rounding it was booked with
     d.total = round(exact + num(d.rounded)); d.paid = total(d.payments, p => p.amount)
     if (k === 'bill') d.tdsTotal = round(d.untaxed * num(d.tdsRate) / 100)
     d.due = round(d.total - d.paid - num(d.tdsTotal))
+    d.baseCurrency = 'USD'; d.totalCur = !d.currency || d.currency.name === 'USD' ? d.total : round(d.total / (num(d.lines?.[0]?.exRate) || 1)) // ponytail: the rate of the first line stands for the whole document, as in the Unrealized Gain or Loss report
     if (d.gstTax) { d.igst = d.gstTax === 'IGST' ? d.taxTotal : 0; d.cgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal / 2) : 0; d.sgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal - d.cgst) : 0 }
     const [open, done] = k === 'bill' ? ['Posted', 'Paid'] : ['Invoiced', 'Paid']; if ([open, done].includes(d.state)) d.state = d.due <= 0 ? done : open // paid follows the money
     d.booked = BOOKED[k].includes(d.state)

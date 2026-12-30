@@ -8,6 +8,7 @@ import { ACTIONS, importRows, runAction } from './actions.js'
 import { REPORTS, journal, report, targets } from './reports.js'
 import { behind, dashboard, dropFavourite, favourites, periods, saveFavourite } from './dash.js'
 import { indexes, seed } from './seed.js'
+import { topUp } from './topup.js'
 
 let n = 0
 const ok = async (name, fn) => { try { await fn(); n++; console.log('ok  ', name) } catch (e) { process.exitCode = 1; console.log('FAIL', name, '\n    ', e.stack.split('\n').slice(0, 4).join('\n     ')) } }
@@ -138,6 +139,17 @@ await ok('shipment lists search linked numbers and rail uses the lorry receipt',
   for (const k of ['house', 'job']) { const p = await col('proforma').findOne({ [k]: { $ne: null } }); assert.deepEqual(await ids(k, 'invoices', p.ref), [p[k].id]) }
   await assert.rejects(ids('house', 'houses', 'x'), /Unknown filter/)
   const r = await create('house', { transportMode: 'RAIL', lrNo: 'LR-77' }, ops); assert.equal(r.hblNo, 'LR-77'); for (const state of ['Booked', 'Confirmed']) await act('house', r, 'changeStatus', { state }, ops); await assert.rejects(act('house', r, 'changeStatus', { state: 'HBL Generated' }), /does not apply/); await act('house', r, 'changeStatus', { state: 'HLR Generated' }, ops)
+})
+await ok('invoices and bills are sent first, then approved', async () => {
+  const cust = await col('org').findOne({ partyTypes: 'Customer' }), eur = await col('currency').findOne({ code: 'EUR' }), lines = [{ description: 'Stand', qty: 2, price: 100, exRate: 1.25 }]
+  const p = await create('proforma', { customer: cust._id, currency: eur._id, lines }, admin), now = k => (id => get(k, id)); await assert.rejects(act('proforma', p, 'createInvoice'), /Not available/)
+  assert.deepEqual([p.lines[0].unitPrice, p.lines[0].currency.id, p.total, p.totalCur, p.baseCurrency], [125, eur._id, 250, 200, 'USD'])
+  await act('proforma', p, 'sendInvoice'); let d = await now('proforma')(p._id); assert.deepEqual([d.state, d.booked], ['Sent', false]); for (const a of ['createInvoice', 'payment']) await assert.rejects(act('proforma', p, a, { amount: 1 }), /Not available/)
+  await act('proforma', p, 'approveInvoice'); d = await now('proforma')(p._id); assert.deepEqual([d.state, d.booked], ['Approved', true]); await act('proforma', p, 'sendInvoice'); assert.equal((await now('proforma')(p._id)).state, 'Approved')
+  const b = await create('bill', { vendor: cust._id, currency: eur._id, dueDate: today() }, admin), bill = () => now('bill')(b._id), from = await create('bill', { vendor: cust._id, currency: eur._id, dueDate: today(), lines }, admin); await assert.rejects(act('bill', b, 'sendBill'), /at least one line/)
+  await act('bill', b, 'autoComplete', { bill: link(from) }); assert.equal((await bill()).totalCur, 200); await act('bill', b, 'sendBill'); assert.deepEqual([(await bill()).state, (await bill()).booked], ['Sent', false]); await assert.rejects(update('bill', b._id, { reference: 'x' }, admin), /cannot be edited/)
+  await act('bill', b, 'rejectSent', { reason: 'Wrong price' }); assert.deepEqual([(await bill()).state, (await bill()).lines.length], ['Draft', 1]); await act('bill', b, 'sendBill'); await assert.rejects(act('bill', b, 'approveBill'), /Attach the vendor invoice/); await db.collection('files').insertOne({ _id: 'approve-test', model: 'bill', id: b._id }); await act('bill', b, 'approveBill'); assert.deepEqual([(await bill()).state, (await bill()).booked, (await bill()).label], ['Posted', true, b.ref])
+  await topUp(); await col('proforma').updateOne({ _id: p._id }, { $set: { state: 'Sent', baseCurrency: null, totalCur: null } }); await db.collection('meta').deleteOne({ _id: 'topup-7' }); await topUp(); d = await now('proforma')(p._id); assert.deepEqual([d.state, d.totalCur], ['Approved', 200]) // records of the older version
 })
 await ok('prospect to opportunity to vendor rates', async () => {
   const p = await create('prospect', { name: 'Fig Fair', email: 'fig@example.com' }, sales), l = await get('lead', idOf(await act('prospect', p, 'createLead'))); assert.equal(l.prospect.id, p._id)

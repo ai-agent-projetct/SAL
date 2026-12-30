@@ -79,9 +79,11 @@ function FilterMenu({ m, named, flip, addCustom }) {
 }
 const isLongDate = (m, k) => fieldOf(m, k).type === 'dt'
 
+const AGO = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
 function Cell({ f, d, k }) {
   const v = valueAt(d, f.key)
   if (f.type === 'state') return <State s={v} />
+  if (f.key === 'dueDate' && v && d.due > 0) { const n = Math.round((new Date(v) - new Date(today())) / 864e5); if (Math.abs(n) < 100) return <span title={date(v)} className={n < 0 ? 'late' : ''}>{AGO.format(n, 'day')}</span> }
   if (f.key === 'transportMode' && v) return <span className="mode"><Icon n={v} size={16} />{LISTS.mode[v]}</span>
   if (f.type === 'tags') return v?.map(t => <span className="tag" key={t}>{t}</span>) || null
   if (f.type === 'bool') return v ? <Icon n="check" size={16} /> : null
