@@ -377,6 +377,16 @@ export function condition(m, { field, op, value }) {
   const v = ['num', 'money'].includes(f.type) ? Number(value) : f.type === 'bool' ? value === true || value === 'true' : String(value ?? '')
   return { [path(f, field)]: OPS[op](v) }
 }
+// The shipment, service job and files of a quote are kept on those records, so a search by them looks there.
+export async function linkedTo({ field, op = 'has', value }) {
+  const [k, f] = field === 'houseBl' ? ['house', 'hblNo'] : ['job', 'ref'], got = await col(k).find({ $and: [{ quote: { $ne: null } }, { [f]: condition(MODELS.house, { field: 'hblNo', op, value }).hblNo }] }, { projection: { quote: 1 } }).toArray()
+  return { _id: { $in: got.map(x => x.quote.id) } }
+}
+async function addLinks(rows, user) {
+  const ids = rows.map(r => r._id), of = k => col(k).find(buildQuery(MODELS[k], {}, user, { 'quote.id': { $in: ids } }), { projection: { ref: 1, hblNo: 1, quote: 1 } }).toArray()
+  const [h, j, files] = await Promise.all([of('house'), of('job'), db.collection('files').distinct('id', { model: 'quote', id: { $in: ids } })]), names = (ds, id, f) => ds.filter(d => d.quote.id === id).map(d => d[f]).filter(Boolean).join(', ')
+  for (const r of rows) Object.assign(r, { houseBl: names(h, r._id, 'hblNo'), jobNo: names(j, r._id, 'ref'), hasDocs: files.includes(r._id) ? 'Yes' : 'No' })
+}
 // `extra` is a ready query from the server itself, never from the browser.
 export function buildQuery(m, { q, named = [], custom = [], domain = {}, company } = {}, user, extra) {
   const and = extra ? [extra] : []
@@ -395,8 +405,10 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
   return and.length ? { $and: and } : {}
 }
 export async function search(k, opt, user, extra) {
+  const linked = c => k === 'quote' && ['houseBl', 'jobNo'].includes(c?.field)
+  if (opt.custom?.some(linked)) { extra = { $and: [...(extra ? [extra] : []), ...await Promise.all(opt.custom.filter(linked).map(linkedTo))] }; opt = { ...opt, custom: opt.custom.filter(c => !linked(c)) } }
   const m = model(k), where = buildQuery(m, opt, user, extra), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
-  const sf = opt.sort && fieldOf(m, opt.sort.field), sort = sf ? { [path(sf, opt.sort.field)]: opt.sort.dir === -1 ? -1 : 1, _id: -1 } : m.simple ? { name: 1 } : { _id: -1 }
+  const sf = opt.sort && fieldOf(m, opt.sort.field), sort = sf ? { [path(sf, opt.sort.field)]: opt.sort.dir === -1 ? -1 : 1, _id: -1 } : m.simple ? { ...(m.fields.sequence && { sequence: 1 }), name: 1 } : { _id: -1 }
   const proj = { projection: { pass: 0, keyHash: 0, secret: 0, ...Object.fromEntries(Object.values(m.fields).filter(f => f.type === 'image').map(f => [f.key, 0])) } }, find = (w, n, s = 0) => col(k).find(w, proj).sort(sort).skip(s).limit(n).toArray()
   if (opt.groupBy) {
     const f = fieldOf(m, opt.groupBy); if (!f) throw new Fail('Unknown group')
@@ -411,8 +423,10 @@ export async function search(k, opt, user, extra) {
       const [count, rows] = await Promise.all([col(k).countDocuments(w), find(w, Math.min(limit, 40))])
       return { value: v, count, rows }
     }))
+    if (k === 'quote') await addLinks(groups.flatMap(g => g.rows), user)
     return { groups: groups.filter(g => g.count || opt.allGroups), total: await col(k).countDocuments(where) }
   }
   const [rows, count] = await Promise.all([find(where, limit, skip), col(k).countDocuments(where)])
+  if (k === 'quote') await addLinks(rows, user)
   return { rows, total: count }
 }

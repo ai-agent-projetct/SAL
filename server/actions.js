@@ -294,6 +294,8 @@ const BASIC = {
     renegotiate: move('quote', 'Renegotiate', 'Customer asked to renegotiate'),
     toShipment: (q, _, user) => convert(q, user, 'house'), toDirect: (q, _, user) => convert(q, user, 'house', { directShipment: true }), toJob: (q, _, user) => convert(q, user, 'job'),
     async revise(q, _, user) { const n = await create('quote', copyQuote(q, { previousQuote: link(q) }), user, { internal: true }); if (q.state !== 'Rejected') await set('quote', q, user, { state: 'Expired' }, `Replaced by ${n.ref}`); return open('quote', n) },
+    async customerPreview(q) { const doc = q.quoteFor === 'Service Job' ? 'Job Quotation' : q.multimodalShipment ? 'Multimodal Quotation' : q.multiCarrier ? 'Multi-Carrier Quotation' : 'Quotation'; return { open: `print/quote/${q._id}?doc=${encodeURIComponent(doc)}`, message: 'This is what the customer receives' } },
+    async share(q) { return { message: 'Link ready', link: { path: `/#/quote/${q._id}`, title: `Quote ${q.ref}`, text: 'The customer signs in to the portal and lands on this quote.' } } },
     async supplementary(q, _, user) { return open('quote', await create('quote', copyQuote(q, { mainQuote: link(q), charges: [] }), user, { internal: true })) },
     fetchBuy: fetchTariff('buy'), fetchSell: fetchTariff('sell'),
     async fetchMaster(q, _, user) {

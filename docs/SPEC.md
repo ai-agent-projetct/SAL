@@ -104,6 +104,11 @@ The number in brackets is the feature number in the proposal document.
 ## Small extras
 
 - Quote, Charges Summary: opens the report Quote Charges Summary for that quote. Charges are grouped by carrier when the quote compares carriers, and by transport mode when it has several.
+- Sales & CRM lists: Quotes opens as a board with My Quotes and Open Quotes on. Empty quote columns are folded. House BL No, Service Job Number and Document Attached are looked up from the linked shipment, service job and files, so they can be searched but not sorted.
+- Search on quotes, prospects, leads, opportunities and rate requests: typing searches everywhere, and the list below the box, or Enter, searches in one field.
+- Quote status bar: the vendor rate and renegotiation statuses show only when the quote is in one of them. Share gives the portal address of a quote that was sent. Customer Preview opens the quotation the customer receives.
+- Target vs Actual starts with Current Month, which uses the monthly target lines. Without it, each target counts over its whole period.
+- Sales Agent Report: one line per quote under each agent, or Totals per agent. Quote Analysis by Status groups by quote unless another grouping is chosen.
 - Bill, Fetch Invoice: choose a customer invoice on a draft bill without lines. Its lines, currency and job are copied to the bill.
 - E-invoice cancellation: Request EDI Cancellation needs a reason and an invoice without payments. Call Off EDI Cancellation keeps the invoice. Confirm EDI Cancellation cancels the invoice and releases its charges. Portlane does not send the cancellation to the authority; for a registered invoice it is made there first.
 - Saved payment methods: a customer can keep the dummy card or dummy bank transfer for the next payment and remove it again. This needs an active payment acquirer with Allow Saving Payment Methods. No card details exist or are stored.

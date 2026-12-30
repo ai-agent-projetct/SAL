@@ -110,7 +110,7 @@ app.get('/api/m/:k/:id', async (req, res) => {
     if (!s.sum) return { count: await col(s.model).countDocuments(where) }
     const [r] = await col(s.model).aggregate([{ $match: where }, { $group: { _id: null, sum: { $sum: '$' + s.sum }, count: { $sum: 1 } } }]).toArray(); return { count: r?.count || 0, sum: r?.sum || 0 }
   }))
-  res.json({ doc, smart, writable: can(req.user, k) })
+  res.json({ doc, smart, writable: can(req.user, k), ...(MODELS[k].countFiles && { files: await db.collection('files').countDocuments({ model: k, id: doc._id }) }) })
 })
 app.put('/api/m/:k/:id', async (req, res) => { writable(req, req.params.k); await update(req.params.k, req.params.id, req.body || {}, req.user); res.json({ ok: true }) })
 app.delete('/api/m/:k/:id', async (req, res) => { removable(req, req.params.k); await remove(req.params.k, req.params.id, req.user); res.json({ ok: true }) })
@@ -155,7 +155,7 @@ app.get('/api/openapi.json', (req, res) => res.json(openApi(`${req.protocol}://$
 app.get('/api/report/:key', async (req, res) => res.json(await report(req.params.key, req.query)))
 // Keeps the report as a file under ETL, Download Report.
 app.post('/api/report/:key/save', async (req, res) => { const { format, ...q } = req.body || {}, d = await saveReport(req.params.key, q, req.user, format); res.json({ open: `m/downloadReport/${d._id}`, message: 'Saved under ETL, Download Report' }) })
-app.get('/api/dash/target', async (req, res) => res.json(await targets(Number(req.query.company) || null)))
+app.get('/api/dash/target', async (req, res) => res.json(await targets(Number(req.query.company) || null, /^\d{4}-\d\d$/.test(req.query.month) ? req.query.month : null)))
 app.post('/api/dash/:name', async (req, res) => res.json(await dashboard(req.params.name, req.body || {}, req.user)))
 app.post('/api/dash/:name/favourite', async (req, res) => res.json(await saveFavourite(req.params.name, req.body, req.user)))
 app.delete('/api/dash/:name/favourite/:id', async (req, res) => res.json(await dropFavourite(req.params.name, req.params.id, req.user)))

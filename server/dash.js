@@ -2,7 +2,7 @@
 // so the list behind View always holds exactly what the row counted.
 import { col, nextId } from './db.js'
 import { DASHBOARDS, MODELS, listLabel } from '../shared/schema.js'
-import { Fail, anywhere, buildQuery, condition, num, round, today, tokens } from './core.js'
+import { Fail, anywhere, buildQuery, condition, linkedTo, num, round, today, tokens } from './core.js'
 
 const NA = 'Not Available', NONE = { $in: [null, ''] }, sum = (a, f) => round(a.reduce((s, d) => s + num(f(d)), 0))
 const LIVE = { is: d => d.state !== 'Cancelled', where: { state: { $ne: 'Cancelled' } } }, EVERY = { is: () => true, where: {} }
@@ -85,7 +85,7 @@ export function periods(codes) {
 async function facet(m, { field, op = 'has', value }) {
   if (field === '*') return anywhere(m, String(value ?? ''))
   if (m.key === 'master' && field === 'containers.number') return { [field]: condition(m, { field: 'mbl', op, value }).mbl }
-  if (m.key === 'quote' && ['houseBl', 'jobNo'].includes(field)) { const [k, f] = field === 'houseBl' ? ['house', 'hblNo'] : ['job', 'ref'], got = await col(k).find({ $and: [{ quote: { $ne: null } }, { [f]: condition(MODELS.house, { field: 'hblNo', op, value }).hblNo }] }, { projection: { quote: 1 } }).toArray(); return { _id: { $in: got.map(x => x.quote.id) } } }
+  if (m.key === 'quote' && ['houseBl', 'jobNo'].includes(field)) return linkedTo({ field, op, value })
   if (m.key === 'master' && field === 'houses') { const h = await col('house').find({ $and: [{ master: { $ne: null } }, { $or: ['ref', 'hblNo', 'hawbNo'].map(f => ({ [f]: condition(MODELS.house, { field: 'hblNo', op, value }).hblNo })) }] }, { projection: { master: 1 } }).toArray(); return { _id: { $in: h.map(x => x.master.id) } } }
   return condition(m, { field, op, value })
 }
