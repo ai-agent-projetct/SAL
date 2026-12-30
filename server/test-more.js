@@ -178,6 +178,7 @@ await ok('grant portal access: administrator only, one account, one link', async
 })
 
 await ok('Excel files are read: text, dates, codes, sheets, damaged files', async () => {
+  const wide = toXlsx([['A'], ['x']], 'Sheet1', 30.7); assert.match(Buffer.from(wide).toString('utf8'), /width="30\.7"[\s\S]*s="4" t="inlineStr"/); assert.deepEqual((await openXlsx(wide)).sheets, ['Sheet1'])
   const back = await openXlsx(toXlsx([['Name', 'Date', 'Amount'], ['=1+1 "a", b', '2026-03-31', 0.1 + 0.2], ['', '', -5]], 'My sheet')); assert.deepEqual(back.sheets, ['My sheet'])
   const rows = await back.rows('My sheet'); assert.deepEqual(rows, [['Name', 'Date', 'Amount'], ['=1+1 "a", b', '2026-03-31', '0.3'], ['', '', '-5']]); assert.deepEqual(parseCsv(plainCsv(rows)), rows)
   const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', rel = (id, type, to) => `<Relationship Id="${id}" Type="${R}/${type}" Target="${to}"/>`, rels = x => `<Relationships>${x}</Relationships>`

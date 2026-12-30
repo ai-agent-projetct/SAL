@@ -2,11 +2,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { DASHBOARDS, MODELS, fieldOf, listLabel } from '../../shared/schema.js'
 import { XLSX, toXlsx } from '../../shared/xlsx.js'
-import { api, date, download, go, isNum, money, number, show, t as tr, today, useLoad, valueAt } from './api.js'
+import { api, date, download, go, money, number, show, t as tr, today, useLoad } from './api.js'
 import { Condition, OPS, asValue, isDate } from './filters.jsx'
 import { Btn, Icon, Item, Menu, Problem, useApp } from './ui.jsx'
 
-const excel = (title, rows) => download(`${title}.xlsx`, toXlsx(rows, title), XLSX)
+const excel = (title, rows) => download(`${title}.xlsx`, toXlsx(rows, 'Sheet1', 30.7), XLSX)
 const read = x => { try { return JSON.parse(x) } catch { return undefined } }, enc = x => encodeURIComponent(JSON.stringify(x)), nameOf = f => [f].flat()[0]
 const dateName = (m, f) => (f === 'createdAt' ? 'Create Date' : fieldOf(m, f).label)
 const toggle = (list = [], x) => (list.includes(x) ? list.filter(y => y !== x) : [...list, x])
@@ -89,7 +89,7 @@ export function Board({ name, query }) {
   const { data, error, reload, loading } = useLoad(() => api(`dash/${name}`, { s: chosen, company }), [name, company, JSON.stringify(chosen)]), s = chosen ?? data?.s ?? {}
   useEffect(() => { if (data) setFavs(data.favs) }, [data])
   const set = v => { history.replaceState(null, '', `#/d/${name}?s=${enc(v)}`); choose(v) } // the address keeps the search, for Back and for a reload
-  const all = async () => { try { const { rows } = await api(`m/${d.model}/search`, { dash: { name, s }, company, limit: 5000 }), fs = m.columns.map(c => fieldOf(m, c)); excel(d.label, [fs.map(f => f.label), ...rows.map(r => m.columns.map((c, i) => { const v = valueAt(r, c); return isNum(fs[i]) ? v ?? '' : show(fs[i], v) }))]) } catch (e) { fail(e) } }
+  const all = async () => { try { const { rows } = await api(`m/${d.model}/search`, { dash: { name, s }, company, limit: 5000 }); excel(`${m.one} (${m.key})`, [d.excel.map(c => c[0]), ...rows.map(r => d.excel.map(([, ...keys]) => { const k = keys.find(k => r[k]); return k ? show(fieldOf(m, k), r[k]) : '' }))]) } catch (e) { fail(e) } }
   return <div className="page board"><div className="board-bar"><h1>{tr(d.label)}</h1><SearchBox {...{ name, s, set }} /><div className="tools"><Btn icon="refresh" kind="primary" aria-label="Refresh" title="Refresh" onClick={reload} />{d.excel && <Btn icon="cloud" aria-label="Export all" title="Export all" onClick={all} />}</div><div className="tools"><Filters {...{ name, s, set }} /><Favorites {...{ name, title, s, set, favs, setFavs }} /></div></div>
     {error ? <Problem text={error} retry={reload} /> : !data ? <div className="loading" role="status">Loading</div> : <div className={`twelve ${loading ? 'busy' : ''}`}>{data.items.map(x => (x.heading ? <h2 className="w12" key={x.heading}>{tr(x.heading)}</h2> : x.tile ? <div className={`dash-card fact w${x.w}`} key={x.label}><b title={number(x.value)}>{big(x)}</b><span>{tr(x.label)}</span></div> : <Card key={name + x.key} c={x} name={name} s={s} />))}</div>}</div>
 }

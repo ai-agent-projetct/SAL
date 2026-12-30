@@ -1,6 +1,6 @@
 // End-to-end business checks on a throwaway in-memory database: node server/test.js
 import assert from 'node:assert/strict'
-import { REPORT_LABELS, REPORT_PARAMS, MODELS, listEntries } from '../shared/schema.js'
+import { DASHBOARDS, REPORT_LABELS, REPORT_PARAMS, MODELS, listEntries } from '../shared/schema.js'
 import { close, col, connect, db } from './db.js'
 import { clean, create, get, link, remove, search, today, update } from './core.js'
 import { parseCsv, toCsv } from '../shared/csv.js'
@@ -47,6 +47,7 @@ await ok('dashboards: View lists exactly the records a row counts, under every s
   const card = async k => Object.fromEntries((await dashboard('quote', { s: {} }, admin)).items.find(c => c.key === k).rows.map(r => [r.name[0], r.nums[0]])), was = await card('outcome'), won = await col('quote').findOne({ state: 'Accepted', convertedTo: { $nin: [null, ''] } }), put = state => col('quote').updateOne({ _id: won._id }, { $set: { state } })
   for (const st of ['Sent', 'Rejected']) { await put(st); assert.deepEqual(await card('outcome'), { ...was, 'Converted as Booking': was['Converted as Booking'] - 1 }) } await put('Accepted')
   const before = (await card('status')).Draft || 0; await put('Vendor Rate Submitted'); assert.equal((await card('status')).Draft, before + 1); assert.equal((await card('status'))['Vendor Rate Submitted'], undefined); await put('Accepted')
+  for (const [h, ...keys] of DASHBOARDS.quote.excel) assert.ok(keys.every(k => MODELS.quote.fields[k] || ['ref', 'state'].includes(k)), h)
   // a chip taken off in a View list leaves the counted records as they are
   const cm = { named: ['Current Month'] }, tot = (await dashboard('quote', { s: cm }, admin)).items[0].value, left = async o => (await search('quote', { limit: 1 }, admin, (await behind({ name: 'quote', ...o }, 'quote', admin)).extra)).total; assert.equal(await left({ s: cm, chips: {} }), tot); assert.ok(await left({ s: {}, chips: cm }) === tot && tot < await left({ s: {} }))
   // filters of one group add up, groups narrow each other
