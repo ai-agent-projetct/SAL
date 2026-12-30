@@ -66,7 +66,7 @@ const ACC = {
   ap: ['2000', 'Accounts Payable', 'Liability'], taxOut: ['2100', 'Output Tax', 'Liability'], deferred: ['2200', 'Deferred Revenue', 'Liability'], tds: ['2300', 'TDS Payable', 'Liability'], branchOut: ['2400', 'Inter-branch Payable', 'Liability'], equity: ['3000', 'Equity', 'Equity'],
   rev: ['4000', 'Freight Revenue', 'Income'], cost: ['5000', 'Freight Cost', 'Cost of Revenue'], expense: ['6000', 'Operating Expenses', 'Expense'], wear: ['6300', 'Depreciation', 'Expense'], cents: ['6900', 'Cash Rounding', 'Expense'], fx: ['7000', 'Exchange Gain or Loss', 'Income'],
 }
-const FIXED = new Map(Object.values(ACC).map(a => [a[0], a])), KINDS = { Bank: 'Asset', Receivable: 'Asset', Payable: 'Liability', Tax: 'Liability' }
+export const FIXED = new Map(Object.values(ACC).map(a => [a[0], a])), KINDS = { Bank: 'Asset', Receivable: 'Asset', Payable: 'Liability', Tax: 'Liability' }
 // The fixed accounts above plus every other account in the chart, as [code, name, type].
 const chart = async () => { const docs = await all('account'); return { byId: new Map(docs.map(a => [a._id, FIXED.get(a.code) || [a.code || `A${a._id}`, a.name, KINDS[a.accType] || a.accType || 'Expense']])), group: new Map(docs.map(a => [a.code, a.group?.id])), cash: new Set(docs.filter(a => a.accType === 'Bank').map(a => a._id)) } }
 export async function journal(to = '9999', company) {
@@ -108,6 +108,8 @@ export async function journal(to = '9999', company) {
   }
   return out.sort((a, b) => a.date.localeCompare(b.date))
 }
+// The manual analytic items plus the income and costs booked on one analytic account up to today.
+export const analyticBalance = async id => round(sum(await all('analyticItem', { 'account.id': id }), x => x.amount) - net((await journal(today())).filter(e => e.analytic === id && ['Income', 'Expense', 'Cost of Revenue'].includes(e.type))))
 // The journal lines of one document, for its Journal Items tab.
 export const entriesOf = async (k, id) => (await journal()).filter(e => e.open === at(k, { _id: id })).map(({ date, code, account, partner, label, debit, credit }) => ({ date, account: `${code} ${account}`, partner, label, debit, credit }))
 const net = es => sum(es, e => e.debit - e.credit)
@@ -155,7 +157,10 @@ export const REPORTS = {
   async chargeWiseShipmentEstimatedVsActual(p) { return { cols: [C('name', 'Charge'), M('estRev', 'Est. revenue'), M('actRev', 'Invoiced'), M('estCost', 'Est. cost'), M('actCost', 'Billed')], rows: group(await chargesIn(p), x => nm(x.c.charge), g => { const f = (kind, k) => sum(g.filter(x => x.c.kind === kind && (!k || x.c[k])), x => x.c.amount); return { estRev: f('revenue'), actRev: f('revenue', 'proforma'), estCost: f('cost'), actCost: f('cost', 'bill') } }).sort(desc('estRev')), note: 'Invoiced and billed include charges on documents that are not approved or posted yet.' } },
   async chargeWiseCostAnalysis(p) {
     let xs
-    if (p.f.costBasis === 'Bill Date') { const by = new Map((await inPeriod('bill', { ...p, f: {} }, { state: { $ne: 'Cancelled' } })).map(b => [b._id, b])); xs = (await all('charge', { kind: 'cost', bill: { $ne: null }, ...(p.f.charge ? { 'charge.id': p.f.charge } : {}) })).filter(c => by.has(c.bill.id)).map(c => ({ c, d: by.get(c.bill.id) })) } else xs = await chargesIn(p, 'cost')
+    if (p.f.costBasis === 'Bill Date') { const by = new Map((await inPeriod('bill', { ...p, f: {} }, { state: { $ne: 'Cancelled' } })).map(b => [b._id, b])); xs = (await all('charge', { kind: 'cost', bill: { $ne: null }, ...(p.f.charge ? { 'charge.id': p.f.charge } : {}) })).filter(c => by.has(c.bill.id)).map(c => ({ c, d: by.get(c.bill.id) }))
+      // Bills without a shipment or job, such as rent, have lines but no charges.
+      const charged = new Set(xs.map(x => x.c.bill.id)); if (!p.f.linkedOnly) for (const b of by.values()) if (!b.house && !b.master && !b.job && !charged.has(b._id)) for (const l of b.lines || []) if (!p.f.charge || l.charge?.id === p.f.charge) xs.push({ d: b, c: { charge: l.charge || (l.description ? { name: l.description } : null), partner: b.vendor, amount: (b.moveType === 'Debit Note' ? -1 : 1) * num(l.subtotal) } })
+    } else xs = await chargesIn(p, 'cost')
     const dim = p.f.costBy || 'Charge', key = { Charge: x => nm(x.c.charge), Creditor: x => nm(x.c.partner), Month: x => MONTH(x.d), Customer: x => nm(x.d.customer) }[dim], t = sum(xs, x => x.c.amount)
     return { cols: [C('name', dim), N('count', 'Lines'), M('cost', 'Cost'), M('avg', 'Average per line'), N('share', 'Share %')], rows: group(xs, key, g => { const cost = sum(g, x => x.c.amount); return { count: g.length, cost, avg: round(cost / g.length), share: pct(cost, t) } }).sort(desc('cost')), noTotalOf: ['avg', 'share'] }
   },  async invoiceVendorBillReport(p) {

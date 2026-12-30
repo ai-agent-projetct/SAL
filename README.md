@@ -81,7 +81,7 @@ Set `PUBLIC_URL` to the address customers use, so the payment page sends them ba
 - Customers can pay an invoice with a dummy payment when `.env` has `DUMMY_PAYMENT=1`. No money moves, but the invoice is closed and the ledger is posted, with a reference that starts with `DUMMY-`. Remove the line before real use. An active Stripe connection switches it off.
 - A forgotten password is not reset by email. The request goes to the administrators, who create a one-time link and pass it on.
 - Cancelling an e-invoice is recorded only. Cancel a registered invoice at the tax authority, then confirm it here.
-- Lists are exported as CSV, because the import reads CSV. Reports are exported as Excel.
+- Lists are exported as CSV and reports as Excel. Imports read both; old .xls files must be saved as .xlsx first.
 - Emails, invitations and scheduled report mails are recorded, but nothing is sent. Scheduled reports are saved under ETL, Download Report.
 - Everything under "Connections" is simulated, and labelled so, until you add a connection with your own keys.
 - FHL and FWB texts are stored with each message; what is transmitted is the IATA ONE Record version.

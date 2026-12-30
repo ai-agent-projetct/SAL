@@ -134,6 +134,7 @@ async function roundingOf(rule, exact) {
 async function compute(k, d, old) {
   if (k === 'cashRounding' && !(num(d.precision) > 0)) throw new Fail('The rounding precision must be above zero, for example 0.05')
   if (k === 'serialNumber') d.preview = `${(d.prefix || '').replace('{y}', today().slice(0, 4)).replace('{m}', today().slice(5, 7))}${String(num(d.next) || 1).padStart(num(d.size), '0')}`
+  if (k === 'accountSequence' && !/\d$/.test(d.code || '')) throw new Fail('The code is the first number to use, for example 6000')
   if (k === 'payment') d.words = inWords(d.amount, d.currency?.name)
   if (k === 'org') d.sameVat = d.vat ? (await col('org').find({ vat: d.vat, _id: { $ne: d._id } }, { projection: { name: 1 } }).limit(5).toArray()).map(o => o.name).join(', ') || null : null // as of the last save
   if (k === 'asset') await computeAsset(d, old)
@@ -256,7 +257,7 @@ export async function create(k, body, user, { internal = false, quiet = false, b
   checkRequired(m, d); if (!internal) await checkTyped(k, d)
   d._id = await nextId('id:' + k); d.rev = 1; d.createdAt = body.createdAt && internal ? body.createdAt : now()
   d.followers = user ? [user.name] : []
-  for (const f of prepare) await f(k, d)
+  for (const f of prepare) await f(k, d, user)
   await makeRef(m, d); await compute(k, d); await guardLock(k, d)
   await col(k).insertOne(d)
   if (!quiet) await chat(k, d._id, user, 'log', `${m.one} created`)

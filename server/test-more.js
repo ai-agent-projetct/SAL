@@ -9,13 +9,14 @@ import { close, col, connect, db } from './db.js'
 import { fill, sample, unzip, zip } from './docx.js'
 import { languageOf, printWord, wordReports } from './more.js'
 import { canSave, payDummy, savedFor } from './pay.js'
-import { entriesOf, journal, priceOf, report } from './reports.js'
+import { analyticBalance, entriesOf, journal, priceOf, report } from './reports.js'
 import { indexes, seed } from './seed.js'
 import { saveReport } from './jobs.js'
 import { askReset, usePassword } from './reset.js'
 import { verify } from './core.js'
 import { checkDigit } from '../shared/container.js'
-import { toXlsx } from '../shared/xlsx.js'
+import { openXlsx, toXlsx } from '../shared/xlsx.js'
+import { parseCsv, plainCsv } from '../shared/csv.js'
 
 let n = 0, all = 0
 const ok = async (name, fn) => { all++; try { await fn(); n++; console.log('ok  ', name) } catch (e) { process.exitCode = 1; console.log('FAIL', name, '\n    ', e.stack.split('\n').slice(0, 5).join('\n     ')) } }
@@ -174,6 +175,41 @@ await ok('grant portal access: administrator only, one account, one link', async
   const o = await create('org', { name: 'Portal Test', partyTypes: ['Vendor'], email: 'Portal.Test@portlane.example.com' }, admin), sales = await col('user').findOne({ role: 'Sales' }); await assert.rejects(act('org', o, 'grantPortal', {}, sales), /Only an administrator/)
   const r = await act('org', o, 'grantPortal'); assert.match(r.link.path, /^\/#\/reset\//); const u = await col('user').findOne({ email: 'portal.test@portlane.example.com' }); assert.deepEqual([u.role, u.org.id], ['Vendor', o._id]); assert.equal((await get('org', o._id)).vendorPortal, true)
   await act('org', o, 'grantPortal'); assert.equal(await col('user').countDocuments({ 'org.id': o._id }), 1); await assert.rejects(act('org', org, 'grantPortal', { email: admin.email }), /already has this email/)
+})
+
+await ok('Excel files are read: text, dates, codes, sheets, damaged files', async () => {
+  const back = await openXlsx(toXlsx([['Name', 'Date', 'Amount'], ['=1+1 "a", b', '2026-03-31', 0.1 + 0.2], ['', '', -5]], 'My sheet')); assert.deepEqual(back.sheets, ['My sheet'])
+  const rows = await back.rows('My sheet'); assert.deepEqual(rows, [['Name', 'Date', 'Amount'], ['=1+1 "a", b', '2026-03-31', '0.3'], ['', '', '-5']]); assert.deepEqual(parseCsv(plainCsv(rows)), rows)
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', rel = (id, type, to) => `<Relationship Id="${id}" Type="${R}/${type}" Target="${to}"/>`, rels = x => `<Relationships>${x}</Relationships>`
+  const make = book => zip(new Map(Object.entries({ '_rels/.rels': rels(rel('a', 'officeDocument', '/xl/workbook.xml')), 'xl/workbook.xml': `<x:workbook>${book}<x:sheets><x:sheet name="Hidden" state="hidden" sheetId="1" r:id="r1"/><x:sheet name="A &amp; B" sheetId="2" r:id="r2"/></x:sheets></x:workbook>`,
+    'xl/_rels/workbook.xml.rels': rels(rel('r1', 'worksheet', 'worksheets/one.xml') + rel('r2', 'worksheet', 'worksheets/two.xml') + rel('r3', 'styles', 'styles.xml') + rel('r4', 'sharedStrings', 'sharedStrings.xml')), 'xl/worksheets/one.xml': '<worksheet/>',
+    'xl/styles.xml': '<styleSheet><numFmts><numFmt numFmtId="170" formatCode="00000"/><numFmt numFmtId="171" formatCode="[Red]&quot;day&quot; 0"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="22"/><xf numFmtId="170"/><xf numFmtId="9"/><xf numFmtId="171"/></cellXfs></styleSheet>',
+    'xl/sharedStrings.xml': '<sst><si><t>Zürich</t><rPh sb="0" eb="1"><t>no</t></rPh></si><si><r><t>two </t></r><r><rPr><b/></rPr><t>runs</t></r></si></sst>',
+    'xl/worksheets/two.xml': '<x:worksheet><x:sheetData><x:row r="2"><x:c r="A2" t="s"><x:v>0</x:v></x:c><x:c r="C2" t="s"><x:v>1</x:v></x:c></x:row><x:row r="3"><x:c r="A3" s="1"><x:v>46112</x:v></x:c><x:c r="B3" s="2"><x:v>46112.75</x:v></x:c><x:c r="C3" s="3"><x:v>42</x:v></x:c><x:c r="D3" s="4"/><x:c r="E3" s="4"><x:v>0.05</x:v></x:c><x:c r="F3" s="5"><x:v>7</x:v></x:c><x:c r="G3" t="b"><x:v>1</x:v></x:c><x:c r="H3" t="str"><x:f>A1</x:f><x:v>calc</x:v></x:c></x:row><x:row r="4"><x:c r="A4" s="1"/></x:row></x:sheetData></x:worksheet>' }).map(([k, v]) => [k, Buffer.from(v)])))
+  const b = await openXlsx(make('')); assert.deepEqual(b.sheets, ['A & B']); assert.deepEqual(await b.rows('A & B'), [Array(8).fill(''), ['Zürich', '', 'two runs', '', '', '', '', ''], ['2026-03-31', '2026-03-31T18:00', '00042', '', '5%', '7', 'Yes', 'calc']])
+  assert.equal((await (await openXlsx(make('<x:workbookPr date1904="1"/>'))).rows('A & B'))[2][0], '2030-04-01')
+  await assert.rejects(openXlsx(make('').subarray(0, 300)), /not an Excel file/); await assert.rejects(openXlsx(zip(new Map([['word/document.xml', Buffer.from('x')]]))), /not an Excel file/); await assert.rejects(openXlsx(Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0)), /old \.xls/)
+})
+
+await ok('a new account gets the next free number of its type', async () => {
+  const add = (name, accType, more, user = admin) => create('account', { name, accType, ...more }, user), a = await add('Marketing', 'Expense'), b = await add('Travel', 'Expense'); assert.equal(+b.code, +a.code + 1); assert.match(a.code, /^60\d\d$/); assert.equal((await add('Own number', 'Expense', { code: 'X-1' })).code, 'X-1'); assert.ok(!(await add('No type')).code)
+  const co = await col('company').findOne({}), who = { ...admin, company: { id: co._id, name: co.name } }; await create('accountSequence', { name: 'Own', code: 'E099', accType: 'Expense', company: { id: co._id } }, admin)
+  assert.deepEqual([(await add('One', 'Expense', {}, who)).code, (await add('Two', 'Expense', {}, who)).code], ['E099', 'E100']); await create('accountSequence', { name: 'Worn', code: '1510', accType: 'Asset', company: { id: co._id } }, admin); assert.equal((await add('Safe', 'Asset', {}, who)).code, '1511') // 1510 is a fixed account
+  await assert.rejects(create('accountSequence', { name: 'Bad', code: 'ABC', accType: 'Asset' }, admin), /first number/)
+})
+
+await ok('email template preview: fields, linked fields, defaults, unknown names, record rules', async () => {
+  const t = await create('emailTemplate', { name: 'T', appliesTo: 'Quote', subject: 'Quote {{ref}} for {{customer.name}}', body: 'Dear {{ customer.contactPerson | customer }},\n{{nothing}} {{customer.nope}} {{ref|x}}' }, admin), c = await create('org', { name: 'Mail Test', partyTypes: ['Customer'] }, admin), q = await create('quote', { customer: { id: c._id } }, admin)
+  const { preview: p } = await act('emailTemplate', t, 'previewTemplate', { record: { id: q._id } }); assert.equal(p.lines[0][1], `Quote ${q.ref} for Mail Test`); assert.equal(p.body, `Dear customer,\n{{nothing}} {{customer.nope}} ${q.ref}`); assert.deepEqual(p.bad, ['{{nothing}}', '{{customer.nope}}'])
+  await assert.rejects(act('emailTemplate', t, 'previewTemplate', {}), /Choose the record/); await assert.rejects(act('emailTemplate', t, 'previewTemplate', { record: q._id }, { ...admin, role: 'Sales', access: { quote: { read: false } } }), /do not allow/)
+  const u = await create('emailTemplate', { name: 'U', appliesTo: 'User accounts', body: '{{email}}' }, admin); await assert.rejects(act('emailTemplate', u, 'previewTemplate', { record: 1 }), /Applies to/)
+})
+
+await ok('analytic balance and shipment linked costs', async () => {
+  const a = await create('analyticAccount', { name: 'Balance Test' }, admin), at = { id: a._id, name: a.name }, rent = await create('org', { name: 'Landlord', partyTypes: ['Vendor'] }, admin); await create('analyticItem', { name: 'Start', date: today(), account: at, amount: 500 }, admin)
+  const cost = async p => (await report('chargeWiseCostAnalysis', { from: today(), to: today(), costBasis: 'Bill Date', costBy: 'Creditor', ...p })).rows.find(r => r.name === 'Landlord')?.cost
+  const b = await create('bill', { vendor: { id: rent._id }, date: today(), dueDate: today(), lines: [{ description: 'Rent', qty: 2, price: 60, exRate: 1, analytic: at }] }, admin); assert.equal(await analyticBalance(a._id), 500); await act('bill', b, 'post'); near(await analyticBalance(a._id), 380)
+  assert.equal(await cost({}), 120); assert.equal(await cost({ linkedOnly: 'Yes' }), undefined); await assert.rejects(cost({ linkedOnly: 'Maybe' }), /not an option/)
 })
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

@@ -34,3 +34,58 @@ export function toXlsx(rows, title = 'Sheet1') {
     'xl/worksheets/sheet1.xml': `${xml}<worksheet xmlns="${ns}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols ? `<cols>${Array.from({ length: cols }, (_, i) => `<col min="${i + 1}" max="${i + 1}" width="${width(i)}" customWidth="1"/>`).join('')}</cols>` : ''}<sheetData>${rows.map((r, i) => `<row r="${i + 1}">${r.map((v, j) => cell(v, letters(j) + (i + 1), i === 0 || r[0] === 'Total')).join('')}</row>`).join('')}</sheetData></worksheet>`,
   })
 }
+
+// ---------- reading ----------
+const LIMIT = 1e8, ROWS = 20000, BROKEN = 'This is not an Excel file that Portlane can read, or it is damaged. Save it again as .xlsx, or as CSV.'
+export const isXlsx = b => b[0] === 0x50 && b[1] === 0x4b && b[2] === 3 && b[3] === 4, isOldExcel = b => b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0
+const inflate = async part => {
+  const parts = [], from = new Blob([part]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(); let size = 0
+  for (let r; !(r = await from.read()).done;) { size += r.value.length; if (size > LIMIT) { await from.cancel(); throw new Error('This Excel file is too large. Split it into smaller files.') } parts.push(r.value) }
+  return new Blob(parts).text()
+}
+const plain = s => s.replace(/&(?:#x([\da-f]+)|#(\d+)|(\w+));/gi, (all, x, d, n) => (x || d ? String.fromCodePoint(parseInt(x || d, x ? 16 : 10)) : { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[n] ?? all)).replace(/_x000D_/g, '')
+const attr = (s, k) => { const m = new RegExp(`(?:^|\\s)(?:\\w+:)?${k}="([^"]*)"`).exec(s); return m && plain(m[1]) }, tags = (xml, t) => [...xml.matchAll(new RegExp(`<${t}(?=[\\s/>])([^>]*?)(?:/>|>([\\s\\S]*?)</${t}>)`, 'g'))]
+const words = xml => tags(xml.replace(/<rPh[\s>][\s\S]*?<\/rPh>/g, ''), 't').map(m => plain(m[2] || '')).join('')
+// What a number format means: a date, a percentage, or a code with leading zeros.
+const kindOf = (id, code = '') => { const c = code.replace(/"[^"]*"|\\.|\[[^\]]*\]|_.|\*./g, '').split(';')[0]; return (id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58) || /[ymdhs]/i.test(c) ? 'date' : id === 9 || id === 10 || c.includes('%') ? 'percent' : /^0{2,}$/.test(c) ? c.length : null }
+const number = (raw, kind, late) => {
+  const n = Number(raw); if (raw === '' || !Number.isFinite(n)) return raw
+  if (kind === 'date' && n >= 0) { const d = new Date(Math.round((n + (late ? 1462 : 0) - 25569) * 1440) * 6e4); if (Number.isNaN(+d)) return raw; const s = d.toISOString(), t = s.slice(11, 16); return n < 1 ? t : t === '00:00' ? s.slice(0, 10) : s.slice(0, 16) }
+  if (kind === 'percent') return `${Number((n * 100).toPrecision(15))}%`
+  const s = String(Number(n.toPrecision(15))); return kind > 0 ? s.padStart(kind, '0') : s // 0.1 + 0.2 is stored as 0.30000000000000004
+}
+const column = ref => [...ref.replace(/\d.*/, '')].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1
+// Opens an .xlsx file. Gives the names of its visible sheets and rows(name): every row as texts, at its own row number, dates as 2026-01-31.
+// ponytail: formulas give the result that Excel saved last. Old .xls files and files with a password are refused.
+export async function openXlsx(bytes) {
+  if (isOldExcel(bytes)) throw new Error('This is an old .xls file, or it has a password. Open it in Excel and save it as .xlsx without a password.')
+  const dir = new Map(), v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), read = async name => {
+    const e = dir.get(name.toLowerCase()); if (!e) return ''
+    const at = e.at + 30 + v.getUint16(e.at + 26, true) + v.getUint16(e.at + 28, true), part = bytes.subarray(at, at + e.size)
+    return (e.packed ? await inflate(part) : new TextDecoder().decode(part)).replace(/(<\/?)[\w.-]+:/g, '$1')
+  }
+  try {
+    let end = bytes.length - 22; while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--
+    for (let i = 0, at = v.getUint32(end + 16, true), n = v.getUint16(end + 10, true); i < n; i++) { const len = v.getUint16(at + 28, true); dir.set(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + len)).toLowerCase(), { packed: v.getUint16(at + 10, true) !== 0, size: v.getUint32(at + 20, true), at: v.getUint32(at + 42, true) }); at += 46 + len + v.getUint16(at + 30, true) + v.getUint16(at + 32, true) }
+    const links = async of => { const cut = of.lastIndexOf('/') + 1, base = of.slice(0, cut); return tags(await read(`${base}_rels/${of.slice(cut)}.rels`), 'Relationship').map(([, a]) => { const t = attr(a, 'Target'); return { id: attr(a, 'Id'), type: attr(a, 'Type').split('/').pop(), to: t[0] === '/' ? t.slice(1) : base + t } }) }
+    const main = (await links('')).find(l => l.type === 'officeDocument').to, near = await links(main), book = await read(main), late = /<workbookPr[^>]*date1904="(1|true)"/.test(book)
+    const all = tags(book, 'sheet').map(([, a]) => ({ name: attr(a, 'name'), hidden: attr(a, 'state'), to: near.find(l => l.id === attr(a, 'id') && l.type === 'worksheet')?.to })).filter(s => s.to), open = all.filter(s => !s.hidden || s.hidden === 'visible'); if (!open.length) throw new Error()
+    const part = type => { const l = near.find(x => x.type === type); return l ? read(l.to) : '' }, shared = tags(await part('sharedStrings'), 'si').map(m => words(m[2] || '')), style = await part('styles')
+    const codes = new Map(tags(style, 'numFmt').map(([, a]) => [attr(a, 'numFmtId'), attr(a, 'formatCode')])), kinds = tags(tags(style, 'cellXfs')[0]?.[2] || '', 'xf').map(([, a]) => kindOf(+attr(a, 'numFmtId'), codes.get(attr(a, 'numFmtId'))))
+    return { sheets: open.map(s => s.name), async rows(name) {
+      const rows = []; let y = 0, wide = 0, full = 0
+      for (const [, a, inner] of tags(await read(open.find(s => s.name === name).to), 'row')) {
+        const row = []; let x = -1; y = +attr(a, 'r') || y + 1
+        for (const [, c, body = ''] of tags(inner || '', 'c')) {
+          const ref = attr(c, 'r'), type = attr(c, 't'), raw = plain(/<v[^>]*>([\s\S]*?)<\/v>/.exec(body)?.[1] || ''); x = ref ? column(ref) : x + 1
+          const text = (type === 's' ? shared[+raw] ?? '' : type === 'inlineStr' ? words(body) : type === 'b' ? (raw === '1' ? 'Yes' : 'No') : !type || type === 'n' ? number(raw, kinds[+attr(c, 's') || 0], late) : raw).trim()
+          if (text) { if (x > 500) throw new Error('This sheet has more than 500 columns.'); row[x] = text }
+        }
+        if (!row.length) continue
+        if (++full > ROWS || y > ROWS * 5) throw new Error(`This sheet has more than ${ROWS.toLocaleString('en')} rows. Split it into smaller files.`)
+        rows[y - 1] = row; wide = Math.max(wide, row.length)
+      }
+      return Array.from(rows, r => Array.from({ length: wide }, (_, i) => r?.[i] ?? ''))
+    } }
+  } catch (e) { if (e.constructor === Error && e.message) throw e; throw new Error(BROKEN) }
+}

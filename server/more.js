@@ -2,14 +2,15 @@
 import { Binary } from 'mongodb'
 import { toCsv } from '../shared/csv.js'
 import { WORDS } from '../shared/lang.js'
-import { MENUS, MODELS, PRIVATE, canWrite, fieldOf, listLabel } from '../shared/schema.js'
+import { MENUS, MODELS, PRIVATE, canWrite, fieldOf, listLabel, modelNamed } from '../shared/schema.js'
 import { inWords } from '../shared/words.js'
+import { guardRecord } from './access.js'
 import { ACTIONS, findRel, importRows } from './actions.js'
 import { col, db } from './db.js'
 import { Fail, addDays, chat, cleanFields, create, get, link, may, now, num, prepare, remove, round, setting, today, update } from './core.js'
 import { fill, sample } from './docx.js'
 import { keep, payNow } from './features.js'
-import { priceOf } from './reports.js'
+import { FIXED, priceOf } from './reports.js'
 import { resetLink } from './reset.js'
 
 const set = (k, d, user, patch, note) => update(k, d._id, patch, user, { internal: true, note }), say = (message, more) => ({ message, ...more }), many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
@@ -20,6 +21,15 @@ prepare.push(async (k, d) => {
   if (k === 'quote' && !d.expiryDate) { const n = num(await setting('quoteValidDays')); if (n > 0) d.expiryDate = addDays(today(), n) }
   if (k === 'proforma' && !d.dueDate) d.dueDate = addDays(d.date || today(), num(await setting('defaultDueDays')) || 30)
   if (['quote', 'proforma', 'bill'].includes(k) && !d.currency) { const c = await setting('companyCurrency'); if (c) d.currency = link(await col('currency').findOne({ $or: [{ code: c }, { name: c }] })) }
+})
+
+// A new account without a code gets the next free number of its type, by the sequence of the user's company or the one for all.
+// ponytail: two accounts saved in the same instant could get one number; add a unique index if that ever matters
+prepare.push(async (k, d, user) => {
+  if (k !== 'account' || d.code || !d.accType) return
+  const all = await col('accountSequence').find({ accType: d.accType }).toArray(), s = all.find(x => x.company && x.company.id === user?.company?.id) || all.find(x => !x.company); if (!s) return
+  const used = new Set([...FIXED.keys(), ...await col('account').distinct('code')]), [, head, tail] = /^(.*?)(\d{1,9})$/.exec(s.code)
+  let n = +tail; const code = () => head + String(n).padStart(tail.length, '0'); while (used.has(code())) n++; d.code = code()
 })
 
 // ---------- imports ----------
@@ -93,25 +103,38 @@ const etlRun = { async revokeRun(d, _, user) {
 const nf = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), df = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }), day = v => df.format(new Date(v.slice(0, 10) + 'T00:00Z'))
 const text = (f, v) => { if (v === null || v === undefined || v === '') return ''; switch (f?.type) { case 'money': return nf.format(v); case 'date': return day(v); case 'dt': return `${day(v)} ${v.slice(11, 16)}`; case 'bool': return v ? 'Yes' : 'No'; case 'rel': return v.name; case 'rels': return v.map(x => x.name).join(', '); case 'tags': return v.join(', '); case 'sel': case 'radio': return listLabel(f.opt, v); case 'password': return ''; case 'image': return v.startsWith('data:') ? '' : v; default: return typeof v === 'object' ? '' : String(v) } }
 const find = (m, name) => fieldOf(m, name) || Object.values(m.fields).find(f => norm(f.label) === norm(name)), read = (m, d, name) => { const f = find(m, name); return f ? text(f, f.key.split('.').reduce((o, k) => o?.[k], d)) : '' }
-const reportModel = d => { const m = Object.values(MODELS).find(m => [m.one, m.label, m.key].includes(d.model) && !PRIVATE.includes(m.key)); if (!m) throw new Fail('Choose the module this report prints'); return m }
+const reportModel = d => { const m = modelNamed(d.model); if (!m) throw new Fail('Choose the module this report prints'); return m }
 const MONEY = [['revenue', 'Revenue charges'], ['cost', 'Cost charges']], CHARGE = ['description', 'partner', 'basis', 'units', 'rate', 'currency', 'amount']
 const tablesOf = m => [...Object.values(m.lines), ...(m.fin ? MONEY.map(([key, label]) => ({ key, label, cols: CHARGE.map(c => MODELS.charge.fields[c]) })) : [])]
 const templateOf = d => db.collection('files').find({ model: 'docReport', id: d._id, name: /\.docx$/i }).sort({ at: -1 }).limit(1).next()
 // Only reports that have a Word file are offered on a record.
 const ready = () => db.collection('files').distinct('id', { model: 'docReport', name: /\.docx$/i })
 export const wordReports = async (k, doc) => (await col('docReport').find({ _id: { $in: await ready() }, active: true, model: { $in: [MODELS[k].one, MODELS[k].label, k] } }, { projection: { name: 1, wizard: 1, terms: 1, companies: 1 } }).toArray()).filter(r => !r.companies?.length || r.companies.some(c => c.id === doc.company?.id)).map(({ _id, name, wizard, terms }) => ({ id: _id, name, wizard: !!wizard, terms: terms || '' }))
+// The value of a placeholder for one record: {{customer.name}}, or {{customer.name|your company}} with a text for when it is empty.
+const orElse = fn => name => { const [key, ...alt] = name.split('|'); return fn(key.trim()) || alt.join('|').trim() }
+async function valuesOf(m, doc, terms) {
+  const near = new Map(await Promise.all(Object.values(m.fields).filter(x => x.type === 'rel' && !PRIVATE.includes(x.opt) && doc[x.key]).map(async x => [x.key, [MODELS[x.opt], await col(x.opt).findOne({ _id: doc[x.key].id })]])))
+  if (!near.has('company')) near.set('company', [MODELS.company, await col('company').findOne({})])
+  const extra = { today: day(today()), terms, display: doc.display, words: inWords(doc.total ?? doc.totals?.revenue ?? doc.amount, doc.currency?.name) }
+  const known = name => { const [a, ...b] = name.split('|')[0].trim().split('.'), f = find(m, a), next = a === 'company' ? MODELS.company : f?.type === 'rel' && !PRIVATE.includes(f.opt) && MODELS[f.opt]; return Object.hasOwn(extra, name.split('|')[0].trim()) || !!(b.length ? next && find(next, b.join('.')) : f && f.type !== 'password') }
+  return { known, value: orElse(name => { if (Object.hasOwn(extra, name)) return extra[name]; const [a, ...b] = name.split('.'), rel = b.length && (near.get(a) || near.get(find(m, a)?.key)); return rel ? (rel[1] ? read(rel[0], rel[1], b.join('.')) : '') : read(m, doc, name) }) }
+}
 export async function printWord(report, k, doc, terms) {
   const m = MODELS[k], f = await templateOf(report); if (!f) throw new Fail(`${report.name} has no Word file yet. Open Docx Reports and attach one, or use Create Sample Template.`)
   if (reportModel(report) !== m || !(await wordReports(k, doc)).some(r => r.id === report._id)) throw new Fail('This report is not available for this record')
-  const near = new Map(await Promise.all(Object.values(m.fields).filter(x => x.type === 'rel' && !PRIVATE.includes(x.opt) && doc[x.key]).map(async x => [x.key, [MODELS[x.opt], await col(x.opt).findOne({ _id: doc[x.key].id })]])))
-  if (!near.has('company')) near.set('company', [MODELS.company, await col('company').findOne({})])
-  const charges = m.fin && !['house', 'master', 'job'].includes(k) || !m.fin ? [] : await col('charge').find({ [k + '.id']: doc._id }).toArray(), line = (cols, r) => c => { const x = cols.find(y => y.key === c || norm(y.label) === norm(c)); return x ? text(x, r[x.key]) : '' }
-  const extra = { today: day(today()), terms: terms ?? report.terms ?? '', display: doc.display, words: inWords(doc.total ?? doc.totals?.revenue ?? doc.amount, doc.currency?.name) }
-  const value = name => { if (Object.hasOwn(extra, name)) return extra[name]; const [a, ...b] = name.split('.'), rel = b.length && (near.get(a) || near.get(find(m, a)?.key)); return rel ? (rel[1] ? read(rel[0], rel[1], b.join('.')) : '') : read(m, doc, name) }
+  const charges = m.fin && !['house', 'master', 'job'].includes(k) || !m.fin ? [] : await col('charge').find({ [k + '.id']: doc._id }).toArray(), line = (cols, r) => orElse(c => { const x = cols.find(y => y.key === c || norm(y.label) === norm(c)); return x ? text(x, r[x.key]) : '' })
+  const { value } = await valuesOf(m, doc, terms ?? report.terms ?? '')
   const rows = key => { const t = tablesOf(m).find(x => x.key === key); return t && (m.lines[key] ? doc[key] || [] : charges.filter(c => c.kind === key)).map(r => line(t.cols, r)) }
   return { name: `${report.name} ${doc.display}.docx`.replace(/[\\/\r\n"]/g, '_'), data: fill(Buffer.from(f.data.buffer), value, rows) }
 }
 const fieldRows = (m, tech) => [...['display', 'today', 'terms', 'words'].map(k => [{ display: 'Name of the record', today: 'Date of today', terms: 'Terms of this report', words: 'Amount in words' }[k], `{{${k}}}`, ...(tech ? [k, 'text', ''] : [])]), ...Object.values(m.fields).filter(f => f.type !== 'password').flatMap(f => [[f.label, `{{${f.key}}}`, ...(tech ? [f.key, f.type, ['rel', 'rels'].includes(f.type) ? f.opt : ''] : [])], ...(f.type === 'rel' && !PRIVATE.includes(f.opt) && MODELS[f.opt].fields.email ? [[`${f.label}: email`, `{{${f.key}.email}}`, ...(tech ? [`${f.key}.email`, 'email', ''] : [])]] : [])]), ...tablesOf(m).flatMap(t => t.cols.map(c => [`${t.label}: ${c.label} (one table row per line)`, `{{${t.key}.${c.key}}}`, ...(tech ? [`${t.key}.${c.key}`, c.type, c.type === 'rel' ? c.opt : ''] : [])]))]
+const emailTemplate = { async previewTemplate(d, { record }, user) {
+  const m = modelNamed(d.appliesTo); if (!m) throw new Fail('Fill in "Applies to" first, for example Quote')
+  const id = Number(record?.id ?? record); if (!record || !Number.isInteger(id)) throw new Fail('Choose the record to show it for'); await guardRecord(user, m.key, id)
+  const doc = await get(m.key, id), { value, known } = await valuesOf(m, doc, ''), tag = /\{\{\s*([^{}]+?)\s*\}\}/g, bad = new Set(), show = s => String(s || '').replace(tag, (all, name) => { if (!known(name)) { bad.add(all); return all } return value(name) })
+  const lines = [['Subject', d.subject], ['From', d.from], ['To', d.to], ['Cc', d.cc], ['Reply To', d.replyTo], ['Report', d.reportName]].map(([label, s]) => [label, show(s)]).filter(x => x[1]), body = show(d.body)
+  return say(bad.size ? `These placeholders do not exist: ${[...bad].join(', ')}` : 'Nothing was sent', { preview: { title: `${d.name} for ${doc.display}`, lines, body, bad: [...bad] } })
+} }
 const docReport = {
   async fieldsList(d) { const m = reportModel(d); return file(`${m.one} fields.csv`, [['Field', 'Write this in Word'], ...fieldRows(m)]) },
   async techFields(d) { const m = reportModel(d); return file(`${m.one} technical fields.csv`, [['Field', 'Write this in Word', 'Name', 'Type', 'Linked Record'], ...fieldRows(m, true)]) },
@@ -183,6 +206,7 @@ export async function languageOf(user) {
 }
 
 export const NEWER = {
+  emailTemplate,
   user: { resetLink },
   mapping, etlRun, docReport, proforma, journalEntry, chargeMaster: { makeVariants }, quote: { applyPrices, directAccept }, language: { activateLanguage },
   ...Object.fromEntries(['house', 'master', 'job'].map(k => [k, { sendCostSheet: costSheet(k) }])),

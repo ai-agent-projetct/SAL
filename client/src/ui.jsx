@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import qrcode from 'qrcode-generator'
 import { LISTS, MODELS, can, choices, listEntries, visible } from '../../shared/schema.js'
+import { plainCsv } from '../../shared/csv.js'
+import { isOldExcel, isXlsx, openXlsx } from '../../shared/xlsx.js'
 import { api, show, t as tr } from './api.js'
 
 export const Ctx = createContext(null)
@@ -60,6 +62,21 @@ export function RelPicker({ f, value, onChange, id, multi }) {
     {q !== null && <ul id={list} role="listbox" className="pop">{value && !multi && <li className="muted">Now: {value.name}</li>}{rows.map((r, n) => <li key={r.id} role="option" tabIndex={-1} aria-selected={n === i} onPointerDown={e => { e.preventDefault(); pick(r) }}>{r.name}</li>)}{!rows.length && !canAdd && <li className="muted">No match</li>}{canAdd && <li role="option" tabIndex={-1} aria-selected={!rows.length} onPointerDown={e => { e.preventDefault(); add() }}>Create “{q.trim()}”</li>}</ul>}
   </div>
 }
+// A CSV or Excel file that the user chose. An Excel file comes back as a book with sheets, a CSV file as text.
+export const TABLES = '.csv,text/csv,.xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+export async function readTable(file) {
+  if (file.size > 1e7) throw new Error('Choose a file of at most 10 MB'); const b = new Uint8Array(await file.arrayBuffer())
+  return isXlsx(b) || isOldExcel(b) ? { book: await openXlsx(b) } : { text: new TextDecoder().decode(b) }
+}
+function TableInput({ f, p, onChange }) {
+  const { fail } = useApp(), [book, setBook] = useState(null), [at, setAt] = useState('')
+  const open = async (b, name) => { setAt(name); onChange(name ? plainCsv(await b.rows(name)) : '') }
+  const take = async e => { const x = e.target.files[0]; if (!x) return; setBook(null); try {
+    const r = await readTable(x); f.onFile?.(x.name); if (!r.book) return onChange(r.text)
+    setBook(r.book); const want = f.sheet?.trim().toLowerCase(), hit = want ? r.book.sheets.find(s => s.toLowerCase() === want) : r.book.sheets[0]; await open(r.book, hit || ''); if (!hit) fail(new Error(`This file has no sheet named "${f.sheet}". Choose the sheet to read.`))
+  } catch (err) { onChange(''); fail(err) } }
+  return <><input type="file" accept={TABLES} aria-label="Choose an Excel or CSV file" onChange={take} />{book && (book.sheets.length > 1 || !at) && <select aria-label="Sheet" value={at} onChange={e => open(book, e.target.value).catch(fail)}><option value="">Choose a sheet</option>{book.sheets.map(s => <option key={s}>{s}</option>)}</select>}<textarea rows={7} className="mono" {...p} placeholder={'Name,Email,Country'} /></>
+}
 function Tags({ f, value = [], onChange, id }) {
   const [t, set] = useState(''), free = f.opt === 'shipTag', hints = useId(), opts = free ? [] : LISTS[f.opt] || [], v = value || []
   if (opts.length) return <div className="checks">{opts.map(o => <label key={o}><input type="checkbox" checked={v.includes(o)} onChange={() => onChange(v.includes(o) ? v.filter(x => x !== o) : [...v, o])} />{o}</label>)}</div>
@@ -101,7 +118,7 @@ export function Input({ f, value, onChange, id, states, bare }) {
     case 'radio': return <div className="radios" role="radiogroup" aria-label={f.label}>{listEntries(f.opt).map(([k, l]) => <label key={k}><input type="radio" name={id || f.key} checked={value === k} onChange={() => onChange(k)} />{l}</label>)}</div>
     case 'rel': return <RelPicker {...{ f, value, onChange, id }} />; case 'rels': return <RelPicker multi {...{ f, value, onChange, id }} />; case 'tags': return <Tags {...{ f, value, onChange, id }} />
     case 'area': return <textarea rows={2} {...p} />; case 'email': return <input type="email" {...p} />; case 'password': return <input type="password" autoComplete="new-password" minLength={8} {...p} />
-    case 'csv': return <><input type="file" accept=".csv,text/csv" aria-label="Choose a CSV file" onChange={async e => { const x = e.target.files[0]; if (x) { f.onFile?.(x.name); onChange(await x.text()) } }} /><textarea rows={7} className="mono" {...p} placeholder={'Name,Email,Country'} /></>
+    case 'csv': return <TableInput {...{ f, p, onChange }} />
     default: return f.opt && LISTS[f.opt] ? <Suggest {...{ f, value, p }} /> : <input type="text" {...p} />
   }
 }

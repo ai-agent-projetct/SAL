@@ -106,7 +106,7 @@ All companies|كل الشركات|Alle Firmen
 Calendar year|السنة الميلادية|Kalenderjahr
 Conversations|المحادثات|Unterhaltungen
 Add a line|إضافة سطر|Zeile hinzufügen
-Upload CSV|رفع CSV|CSV hochladen
+Upload File|رفع ملف|Datei hochladen
 Download CSV|تنزيل CSV|CSV herunterladen
 More columns|أعمدة أكثر|Mehr Spalten
 Fewer columns|أعمدة أقل|Weniger Spalten

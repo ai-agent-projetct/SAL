@@ -65,3 +65,5 @@ dialog { width: min(560px, 94vw); max-height: 90vh; padding: 0; border: 1px soli
 [dir=rtl] :is(td, .val, .pager span, .item, .card div) { unicode-bidi: plaintext } [dir=rtl] :is(td:not(.num), .val) { text-align: right }
 .picture { display: grid; gap: 6px; justify-items: start } .picture img, .val .pic { max-width: 160px; max-height: 90px; object-fit: contain; background: #fff; border-radius: 4px; padding: 4px } .login .btn.ghost { justify-self: start }
 .radios { flex-wrap: wrap } .radios > span { flex: 1 0 100%; display: flex; align-items: center; gap: 8px }
+.pick-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px } .pick-row > label { flex: 1 1 180px; display: grid; gap: 4px } .mail { white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid var(--line); padding-top: 12px; margin: 0 }
+.top .crumb { min-width: 0; flex: 0 1 auto } .crumb b { overflow: hidden; text-overflow: ellipsis }

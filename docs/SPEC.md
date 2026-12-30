@@ -103,6 +103,14 @@ The number in brackets is the feature number in the proposal document.
 - Organization, Grant Portal Access (administrators only): makes the sign-in for one person, switches the portal on and shows a one-time link to choose a password. Doing it again for the same person gives a new link.
 - Company, Browser Icon: shown in the browser tab while that company is chosen at the top of the page.
 
+## Excel import, account numbers and template preview
+
+- Excel import: every place that takes a CSV file also takes an .xlsx file: list imports, Create Mapping, CASS files and tables on a record. With several sheets you choose one; a mapping uses its Excel Sheet Name, and a table takes the first sheet whose headings match. Dates arrive as 2026-01-31, formulas as the result Excel saved last, and codes keep their leading zeros. The browser reads the file. Old .xls files and files with a password are refused. Limits: 10 MB and 20,000 rows; one import takes 5,000 rows.
+- Chart Of Account Sequence: the first number for each account type, for all companies or for one. A new account without a code gets the next free number. Accounts that already exist keep their code.
+- Email templates: Placeholders builds a field such as {{customer.contactPerson|customer}}, where the part after the line is used when the field is empty. Preview shows the template for a chosen record and names placeholders that do not exist. Nothing is sent. The same default text works in Word templates.
+- Charge Wise Cost Analysis: by bill date the report also counts bills without a shipment or job, such as rent. Shipment Linked Data Only leaves them out.
+- Analytic Account, Balance: its analytic items plus the income and less the costs booked on it up to today.
+
 ## Connections to outside systems
 
 - Without an active connection every message keeps its simulated answer and says so. With one, a refusal or a lost answer is shown and never replaced by a simulated one.

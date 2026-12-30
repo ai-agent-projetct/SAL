@@ -7,7 +7,7 @@ import { HIDDEN, LISTS, MASTER_LIST, MODELS, PORTAL_ROLES, PRIVATE, WRITE, can }
 import { close, col, connect, db } from './db.js'
 import { Fail, addDays, audit, buildQuery, chat, clean, create, get, hash, link, model, now, num, remove, search, setting, today, update, verify } from './core.js'
 import { chargeListAction, importRows, runAction } from './actions.js'
-import { actionCentre, dash, entriesOf, flow, report } from './reports.js'
+import { actionCentre, analyticBalance, dash, entriesOf, flow, report } from './reports.js'
 import { applyGroups, guardRecord, limited } from './access.js'
 import { languageOf, printWord, wordReports } from './more.js'
 import { saveReport, startJobs } from './jobs.js'
@@ -103,7 +103,7 @@ app.post('/api/m/:k/import', async (req, res) => { creatable(req, req.params.k);
 app.post('/api/m/:k', async (req, res) => { creatable(req, req.params.k); res.status(201).json(await create(req.params.k, req.body || {}, req.user)) })
 app.get('/api/m/:k/:id', async (req, res) => {
   const { k, id } = req.params; readable(req, k)
-  const { pass, data, keyHash, secret, ...doc } = await get(k, id); if (k === 'connection') doc.keys = keyStatus(doc)
+  const { pass, data, keyHash, secret, ...doc } = await get(k, id); if (k === 'connection') doc.keys = keyStatus(doc); if (k === 'analyticAccount') doc.balance = await analyticBalance(doc._id)
   const smart = await Promise.all(MODELS[k].smart.filter(s => s.model).map(async s => {
     const where = { $and: [{ [s.by + '.id']: doc._id, ...s.where }, buildQuery(MODELS[s.model], {}, req.user)] }
     if (!s.sum) return { count: await col(s.model).countDocuments(where) }

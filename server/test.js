@@ -32,7 +32,7 @@ await ok('ledger balances and balance sheet ties out', async () => {
 await ok('all reports and dashboards run', async () => {
   await Promise.all(Object.keys(REPORTS).map(async k => { const r = await report(k, { from: '2020-01-01' }); assert.ok(r.title && r.cols.length && Array.isArray(r.rows), k) }))
   // every filter on every report, one at a time
-  await Promise.all(Object.entries(REPORT_PARAMS).flatMap(([k, ps]) => ps.map(async f => { const v = f.type === 'sel' ? listEntries(f.opt)[1][0] : 1; const r = await report(k, { from: '2020-01-01', [f.key]: v }); assert.ok(Array.isArray(r.rows), `${k} ${f.key}`) })))
+  await Promise.all(Object.entries(REPORT_PARAMS).flatMap(([k, ps]) => ps.map(async f => { const v = f.type === 'sel' ? (listEntries(f.opt)[1] || listEntries(f.opt)[0])[0] : 1; const r = await report(k, { from: '2020-01-01', [f.key]: v }); assert.ok(Array.isArray(r.rows), `${k} ${f.key}`) })))
   await Promise.all(['shipment', 'quote', 'booking', 'onboarding', 'target'].map(x => dash(x, {})))
 })
 await ok('every list searches, sorts and groups', async () => {
