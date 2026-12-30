@@ -29,7 +29,16 @@ await ok('ledger balances and balance sheet ties out', async () => {
   const { rows } = await report('balanceSheet', {}); near(rows.find(r => r.label === 'Assets').balance, rows.find(r => r.label === 'Liabilities + equity').balance)
   const tb = await report('trialBalance', { from: '2000-01-01' }); near(tb.totals.debit, tb.totals.credit)
   const aged = await report('agedReceivable', {}); near(aged.totals.total, tb.rows.find(r => r.code === '1100').close, 'AR')
-  const ap = await report('agedPayable', {}); near(ap.totals.total, -tb.rows.find(r => r.code === '2000').close, 'AP')
+  const ap = await report('agedPayable', {}); near(ap.totals.total, tb.rows.find(r => r.code === '2000').close, 'AP')
+})
+await ok('accounting reports: folded lines add up and agree with each other', async () => {
+  const span = { from: '2000-01-01', to: '2099-12-31' }, r = (k, q) => report(k, { ...span, ...q }), close = async code => (await r('trialBalance')).rows.find(x => x.code === code).close
+  const tb = await report('trialBalance', {}); near(tb.totals.openDebit, tb.totals.openCredit); near(tb.totals.closeDebit, tb.totals.closeCredit); near((await report('generalLedger', {})).totals.balance, 0)
+  for (const [k, code, q] of [['customerStatement', '1100'], ['vendorStatement', '2000'], ['partnerLedger', '1100', { side: 'Receivable' }], ['partnerLedger', '2000', { side: 'Payable' }]]) { const x = await r(k, q); near(x.totals.balance, await close(code), k); let head, last; for (const l of x.rows) if (l.head) { if (last) near(last.balance, head.balance); head = l; last = null } else if (!l.sub) last = l }
+  for (const [k, code] of [['outstandingCustomerStatement', '1100'], ['agedReceivable', '1100'], ['outstandingVendorStatement', '2000'], ['agedPayable', '2000']]) for (const basedOn of ['Due Date', 'Invoice Date']) { const x = await r(k, { basedOn }); near(x.totals.os ?? x.totals.total, await close(code), k); if (x.totals.b0 !== undefined) near([0, 1, 2, 3, 4, 5].reduce((s, i) => s + x.totals['b' + i], 0), x.totals.total) }
+  assert.deepEqual((await report('agedReceivable', { days: 15 })).cols.filter(c => /^b[1-5]/.test(c.key)).map(c => c.label), ['1 - 15', '16 - 30', '31 - 45', '46 - 60', '> 60'])
+  const plain = await r('invoiceAnalysis'), cat = await r('invoiceAnalysis', { invoiceBy: 'Product Category' }), grid = await r('invoiceAnalysis', { invoiceBy: 'Customer', invoiceCol: 'Month' }); near(plain.totals.untaxed, cat.totals.untaxed); near(plain.totals.untaxed, grid.totals.sum); assert.ok((await r('invoiceAnalysis', { side: 'Payable' })).rows.length && cat.rows.length > 1)
+  const pl = (await r('profitLoss')).rows, at = l => pl.find(x => x.label === l).balance; near(pl.at(-1).balance, at('Income') - at('Cost of Revenue') - at('Expenses')); near((await r('balanceSheet')).rows.find(x => x.label === 'Unallocated Earnings').balance, pl.at(-1).balance)
 })
 await ok('all reports and dashboards run', async () => {
   await Promise.all(Object.keys(REPORTS).map(async k => { const r = await report(k, { from: '2020-01-01' }); assert.ok(r.title && r.cols.length && Array.isArray(r.rows), k) }))
