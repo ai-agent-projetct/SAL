@@ -322,43 +322,10 @@ export async function report(key, query) {
   const totals = r.noTotal || !r.rows.length ? null : Object.fromEntries(r.cols.filter(c => ['money', 'num'].includes(c.type) && !/Pct$|%/.test(c.key + c.label) && !r.noTotalOf?.includes(c.key)).map(c => [c.key, sum(r.rows, x => x[c.key])]))
   return { title: REPORT_LABELS[key], ...p, ...r, totals, saved: SAVED_REPORTS.has(key), partnerFilter: /ledger|statement|due|aged|balanceConf|profitLoss/i.test(key) }
 }
-// ---------- dashboards ----------
-const drill = (k, p, key, v, field = 'date') => `m/${k}?` + new URLSearchParams({ d: JSON.stringify({ [key]: v ?? null }), ...(p.all ? {} : { on: field, from: p.from, to: p.to }) })
-function card(title, rows, k, p, key, measures, make, label) {
-  const rel = key.endsWith('.id'), f = key.replace('.id', ''), g = Map.groupBy(rows, d => (rel ? d[f]?.id : d[f]) ?? null)
-  return { title, dim: title.replace(/^.*by /i, '').replace(/^\w/, c => c.toUpperCase()), measures, rows: [...g].map(([v, x]) => ({ name: v === null ? 'Not set' : label ? listLabel(label, v) : rel ? x[0][f].name : v, ...make(x), open: drill(k, p, key, v) })).sort(desc(measures[0].key)) }
-}
-const cnt = g => ({ count: g.length }), CNT = [N('count', 'Count')]
-export async function dash(name, query) {
-  const p = period(query)
-  if (name === 'shipment') {
-    const h = await inPeriod('house', p), f = fin(h), meas = [M('estRev', 'Revenue'), M('estCost', 'Cost'), M('estMargin', 'Margin'), N('count', 'Shipments'), N('teu', 'TEU')], make = g => ({ ...fin(g), count: g.length, teu: teu(g) })
-    const c = (t, key, l) => card(t, h, 'house', p, key, meas, make, l)
-    const months = Array.from({ length: 12 }, (_, i) => { const d = new Date(Date.UTC(+today().slice(0, 4), +today().slice(5, 7) - 12 + i, 1)); return d.toISOString().slice(0, 7) })
-    const yr = await all('house', { ...live, date: { $gte: months[0] }, ...own(p.company) })
-    return { ...p, tiles: [N('count', 'Shipments'), N('teu', 'TEU'), N('carriers', 'Carriers used'), N('volume', 'Volume (m³)'), M('estRev', 'Est. revenue'), M('estCost', 'Est. cost'), M('estMargin', 'Est. margin'), N('pct', 'Margin %')].map(t => ({ ...t, value: { count: h.length, teu: teu(h), carriers: new Set(h.map(d => line(d)?.id).filter(Boolean)).size, volume: sum(h, d => d.volume), ...f, pct: pct(f.estMargin, f.estRev) }[t.key] })),
-      trend: { title: 'Estimated revenue and cost, last 12 months', series: [M('estRev', 'Revenue'), M('estCost', 'Cost')], rows: months.map(m => ({ name: m, ...fin(yr.filter(d => d.date.startsWith(m))) })) },
-      cards: [c('Profitability by customer', 'customer.id'), c('Shipments by sales agent', 'salesAgent.id'), { title: 'Top trade lanes', dim: 'Trade lane', measures: meas, rows: group(h, lane, make).sort(desc('estRev')) }, c('Shipments by company', 'company.id'), c('Shipments by origin', 'origin.id'), c('Shipments by destination', 'destination.id'), c('Shipments by port of loading', 'originPort.id'), c('Shipments by port of discharge', 'destinationPort.id'), c('Shipments by import / export', 'shipmentType', 'shipType'), c('Shipments by transport mode', 'transportMode', 'mode'), c('Shipments by cargo type', 'cargoType', 'cargo'), c('Shipments by status', 'state')] }
-  }
-  if (name === 'quote') {
-    const q = await inPeriod('quote', p, {}), meas = [N('count', 'Quotes'), M('revenue', 'Revenue'), M('profit', 'Profit')], make = g => ({ count: g.length, revenue: sum(g, d => d.totals?.revenue), profit: sum(g, d => d.totals?.profit) }), c = (t, key, l) => card(t, q, 'quote', p, key, meas, make, l)
-    const LOST = ['Rejected', 'Expired', 'Cancelled'], fate = d => (d.state === 'Accepted' ? 'Converted' : LOST.includes(d.state) ? 'Lost' : 'Pending'), n = s => q.filter(d => fate(d) === s).length
-    const st = [...new Set(q.map(d => d.state))]
-    return { ...p, tiles: [N('a', 'Quotes'), N('b', 'Converted'), N('c', 'Pending'), N('d', 'Lost'), M('e', 'Quoted revenue'), M('f', 'Quoted profit'), N('g', 'Win %')].map((t, i) => ({ ...t, value: [q.length, n('Converted'), n('Pending'), n('Lost'), sum(q, d => d.totals?.revenue), sum(q, d => d.totals?.profit), pct(n('Converted'), n('Converted') + n('Lost'))][i] })),
-      cards: [{ title: 'Quote conversion', dim: 'Outcome', measures: meas, rows: group(q, fate, make) }, c('Quotes by status', 'state'), c('Quotes by sales agent', 'salesAgent.id'), { title: 'Top trade lanes', dim: 'Trade lane', measures: meas, rows: group(q, lane, make).sort(desc('count')) }, c('Quotes by carrier', 'carrier.id'), c('Quotes by destination country', 'destinationCountry.id'), c('Quotes by transport mode', 'transportMode', 'mode'), c('Quotes by origin', 'origin.id'), { title: 'Top customers by status', dim: 'Customer', table: true, measures: [N('count', 'Total'), ...st.map(s => N(s, s))], rows: group(q, d => nm(d.customer), g => ({ count: g.length, ...Object.fromEntries(st.map(s => [s, g.filter(d => d.state === s).length])) })).sort(desc('count')) }] }
-  }
-  if (name === 'booking') {
-    const b = await inPeriod('booking', p, {}), c = (t, key) => card(t, b, 'booking', p, key, CNT, cnt), n = s => b.filter(d => d.state === s).length
-    return { ...p, tiles: [N('a', 'Bookings'), N('b', 'Requested'), N('c', 'Confirmed'), N('d', 'Rejected')].map((t, i) => ({ ...t, value: [b.length, n('Requested'), n('Confirmed'), n('Rejected')][i] })), cards: [c('Bookings by carrier', 'carrier.id'), c('Bookings by user', 'user.id'), c('Bookings by vessel', 'vessel.id'), c('Bookings by transporter', 'transporter.id'), c('Bookings by status', 'state')] }
-  }
-  if (name === 'onboarding') {
-    const o = await all('org'), side = t => o.filter(d => d.partyTypes?.includes(t)), q = { all: true }
-    return { ...p, noPeriod: true, tiles: [N('a', 'Organizations'), N('b', 'Forms sent'), N('c', 'Forms received'), N('d', 'Not started')].map((t, i) => ({ ...t, value: [o.length, ...['Onboarding Form Sent', 'Onboarding Form Received', 'Draft'].map(s => o.filter(d => d.state === s).length)][i] })), cards: ['Customer', 'Vendor'].map(t => { const c = card(`${t} onboarding by status`, side(t), 'org', q, 'state', CNT, cnt); c.rows.forEach(r => { r.open = 'm/org?' + new URLSearchParams({ d: JSON.stringify({ state: r.name, partyTypes: t }) }) }); return c }) }
-  }
-  if (name === 'target') {
-    const ts = await all('target', own(p.company)), got = await Promise.all(ts.map(t => targetActual(t, ['all'], () => [t.from || '0000', t.to || '9999'])))
-    return { ...p, noPeriod: true, target: ts.map((t, i) => ({ name: nm(t.agent), period: `${t.from || ''} to ${t.to || ''}`, open: at('target', t), target: Object.fromEntries(Object.keys(got[i]).map(k => [k, num(t[k])])), actual: got[i] })) }  }
-  throw new Fail('Unknown dashboard', 404)
+// ---------- target vs actual ----------
+export async function targets(company) {
+  const ts = await all('target', own(company)), got = await Promise.all(ts.map(t => targetActual(t, ['all'], () => [t.from || '0000', t.to || '9999'])))
+  return ts.map((t, i) => ({ name: nm(t.agent), period: `${t.from || ''} to ${t.to || ''}`, open: at('target', t), target: Object.fromEntries(Object.keys(got[i]).map(k => [k, num(t[k])])), actual: got[i] }))
 }
 
 // ---------- action centre and process bar ----------

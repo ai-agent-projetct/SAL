@@ -2,9 +2,10 @@ import '@fontsource/barlow/400.css'; import '@fontsource/barlow/500.css'; import
 import './style.css'
 import { Component, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HIDDEN, LISTS, MASTER_LIST, MENUS, MODELS, REPORT_LABELS } from '../../shared/schema.js'
+import { DASHBOARDS, HIDDEN, LISTS, MASTER_LIST, MENUS, MODELS, REPORT_LABELS } from '../../shared/schema.js'
 import { api, chosenYear, go, setDateFormat, setLanguage, store, t as tr, titleOf, today, useRoute } from './api.js'
-import { Actions, Dash, Report } from './dash.jsx'
+import { Board, fromDash } from './board.jsx'
+import { Actions, Report, Targets } from './dash.jsx'
 import { Form } from './form.jsx'
 import { List } from './list.jsx'
 import { Portal } from './portal.jsx'
@@ -76,9 +77,9 @@ function App() {
   useEffect(() => { document.documentElement.dataset.theme = theme; store.set('theme', theme) }, [theme])
   const parts = route.parts, base = parts.slice(0, 2).join('/')
   const menus = useMemo(() => menusFor(me?.user), [me]), items = useMemo(() => itemsOf(menus), [menus])
-  const section = useMemo(() => { const own = menus.find(s => s.key === last), has = s => s?.groups.some(g => g[1].some(i => i[1]?.split('?')[0] === base)); return has(own) ? own : menus.find(has) || own || menus[0] }, [base, last, menus])
+  const from = fromDash(route.query), section = useMemo(() => { if (from) return menus.find(s => s.key === 'dashboard') || menus[0]; const own = menus.find(s => s.key === last), has = s => s?.groups.some(g => g[1].some(i => i[1]?.split('?')[0] === base)); return has(own) ? own : menus.find(has) || own || menus[0] }, [base, last, menus, !!from]), tabs = section.key === 'dashboard' && section.groups[0][1]
   useEffect(() => { setLast(section.key) }, [section]); useEffect(() => { document.title = `${titleOf(parts) || 'Home'} · Portlane` }, [base])
-  useEffect(() => { if (me && !me.portal && !route.path) go('d/actions', true) }, [me, route.path])
+  useEffect(() => { if (me && !me.portal && !route.path) go(menus[0].home, true) }, [me, route.path])
   const ctx = { user: me?.user, me, company, toast, fail: e => toast(e.message, 'bad'), refresh: load }
   const toaster = <div className="toasts" aria-live="polite">{toasts.map(t => <div key={t.id} className={t.tone}>{t.text}</div>)}</div>
   if (parts[0] === 'reset') return <><Reset token={parts[1]} onDone={() => { go('', true); load() }} />{toaster}</>
@@ -91,16 +92,17 @@ function App() {
   if (me.portal) return <Ctx value={ctx}><Guard key={route.key}><Portal parts={parts} query={route.query} mark={<Mark />} tools={<>{shade}{account}</>} /></Guard>{passDialog}{toaster}</Ctx>
   const [type, a, b] = parts
   if (type === 'print' && MODELS[a]) return <Ctx value={ctx}><Guard key={`${a}/${b}/${route.query.doc}`}><Print k={a} id={b} name={route.query.doc} /></Guard>{toaster}</Ctx>
-  const screen = type === 'm' && Object.hasOwn(MODELS, a) ? (b ? <Form k={a} id={b} query={route.query} /> : <List k={a} query={route.query} />) : type === 'r' && REPORT_LABELS[a] ? <Report name={a} query={route.query} /> : type === 'd' ? (a === 'actions' ? <Actions /> : <Dash name={a} />) : <div className="empty"><strong>That page does not exist.</strong><a href="#/d/shipment">Go to the dashboard</a></div>
-  return <Ctx value={ctx}><div className={`shell ${drawer ? 'open' : ''}`}>
-    <nav className="rail" aria-label="Sections"><a className="logo" href="#/d/shipment" aria-label="Portlane home"><Mark /></a>{menus.map(s => <a key={s.key} href={'#/' + s.home} aria-current={s === section ? 'true' : undefined} onClick={() => setLast(s.key)}><Icon n={s.icon} size={20} /><span>{tr(s.label)}</span></a>)}</nav>
+  const lost = <div className="empty"><strong>That page does not exist.</strong><a href={'#/' + menus[0].home}>Go to the first page</a></div>
+  const screen = type === 'm' && Object.hasOwn(MODELS, a) ? (b ? <Form k={a} id={b} query={route.query} /> : <List k={a} query={route.query} />) : type === 'r' && REPORT_LABELS[a] ? <Report name={a} query={route.query} /> : type === 'd' ? a === 'actions' ? <Actions /> : a === 'target' ? <Targets /> : Object.hasOwn(DASHBOARDS, a) ? <Board name={a} query={route.query} /> : lost : lost
+  return <Ctx value={ctx}><div className={`shell ${drawer ? 'open' : ''} ${tabs ? 'tabbed' : ''}`}>
+    <nav className="rail" aria-label="Sections"><a className="logo" href={'#/' + menus[0].home} aria-label="Portlane home"><Mark /></a>{menus.map(s => <a key={s.key} href={'#/' + s.home} aria-current={s === section ? 'true' : undefined} onClick={() => setLast(s.key)}><Icon n={s.icon} size={20} /><span>{tr(s.label)}</span></a>)}</nav>
     <Side items={items} filter={route.query.f} section={section} path={base} onPick={() => setDrawer(false)} />{drawer && <button className="scrim" aria-label="Close menu" onClick={() => setDrawer(false)} />}
-    <div className="work"><header className="top"><span className="burger"><Btn icon="menu" kind="ghost" aria-label="Menu" onClick={() => setDrawer(true)} /></span><div className="crumb"><span>{tr(section.label)}</span><b>{tr(titleOf(parts))}</b></div><button className="jump" onClick={() => setPalette(true)}><Icon n="search" size={15} /><span>{tr('Go to page or record')}</span><kbd>Ctrl K</kbd></button><span className="grow" />
+    <div className="work"><header className="top"><span className="burger"><Btn icon="menu" kind="ghost" aria-label="Menu" onClick={() => setDrawer(true)} /></span>{tabs ? <><b className="in">{tr(section.label)}</b><nav className="dash-tabs" aria-label={tr(section.label)}>{tabs.map(([l, to]) => <a key={to} href={'#/' + to} aria-current={(from ? 'd/' + from.name : base) === to ? 'page' : undefined}>{tr(l)}</a>)}</nav></> : <div className="crumb"><span>{tr(section.label)}</span><b>{tr(titleOf(parts))}</b></div>}<button className="jump" onClick={() => setPalette(true)}><Icon n="search" size={15} /><span>{tr('Go to page or record')}</span><kbd>Ctrl K</kbd></button><span className="grow" />
       <select className="company" aria-label="Company" value={company} onChange={e => pickCompany(e.target.value && +e.target.value)}><option value="">{tr('All companies')}</option>{me.companies.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}</select>
       {me.years.length > 0 && <select className="company year" aria-label="Fiscal year" value={year?.id ?? ''} onChange={e => pickYear(asYear(me.years.find(y => y._id === +e.target.value)))}><option value="">{tr('Calendar year')}</option>{me.years.map(y => <option key={y._id} value={y._id}>{y.name}</option>)}</select>}
       <Menu icon="chat" title={`Conversations (${me.messages.length})`} align="right"><h3>Conversations</h3><div className="scroll">{me.messages.map(x => <Item key={x._id} onClick={() => go(`m/${x.model}/${x.id}`)}><span className="msg"><b>{x.user}</b>{x.text.slice(0, 90)}</span></Item>)}{!me.messages.length && <p className="muted">No messages yet</p>}</div></Menu>
       <Menu icon="help" title="Support ticket" align="right"><Item onClick={() => go('m/ticket/new')}>Raise a ticket</Item><Item onClick={() => go('m/ticket')}>View tickets</Item></Menu>
       <a className="btn ghost sq badge" href="#/m/activity?f=My Activities" aria-label={`${me.activities} open activities`} title="My activities"><Icon n="bell" size={16} />{me.activities > 0 && <i>{me.activities}</i>}</a>
-      {shade}{account}</header>      <main id="main"><Guard key={type === 'm' ? route.key : `${route.key}|${year?.id}`}>{screen}</Guard></main></div></div>{palette && <Palette items={items} fail={ctx.fail} onClose={() => setPalette(false)} />}{passDialog}{toaster}</Ctx>
+      {shade}{account}</header>      <main id="main" key={base}><Guard key={type === 'm' ? route.key : type === 'd' ? base : `${route.key}|${year?.id}`}>{screen}</Guard></main></div></div>{palette && <Palette items={items} fail={ctx.fail} onClose={() => setPalette(false)} />}{passDialog}{toaster}</Ctx>
 }
 createRoot(document.getElementById('root')).render(<App />)

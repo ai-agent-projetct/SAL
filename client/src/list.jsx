@@ -2,15 +2,16 @@ import { useEffect, useMemo, useState } from 'react'
 import { LISTS, MODELS, NEXT, SYSTEM, can, fieldOf, listLabel, systemFields } from '../../shared/schema.js'
 import { parseCsv, toCsv } from '../../shared/csv.js'
 import { api, compact, date, download, go, isNum, money, ranges, show, store, t as tr, today, useLoad, valueAt } from './api.js'
+import { Chips, DashCrumb, fromDash } from './board.jsx'
+import { Condition, OPS, asValue, isDate } from './filters.jsx'
 import { ActionDialog, Form } from './form.jsx'
 import { Btn, Empty, Field, Icon, Input, Item, Menu, Modal, Problem, Route, State, useApp } from './ui.jsx'
 
 export const lastList = { k: null, ids: [] } // lets the form step to the previous and next record
-const isDate = f => ['date', 'dt'].includes(f.type)
-const OPS = f => (f.type === 'bool' ? [['is', 'is']] : [...(isNum(f) || isDate(f) ? [['is', 'is'], ['gte', 'at least'], ['lte', 'at most']] : [['has', 'contains'], ['is', 'is'], ['not', 'is not']]), ['set', 'is set'], ['unset', 'is not set']])
 
 export function List({ k, query }) {
-  const m = MODELS[k], { user, me, company, toast, fail } = useApp(), PAGE = Math.min(200, Math.max(10, +me.settings?.pageSize || 40)), fav = store.get('fav.' + k, []), home = fav.find(f => f.home), linked = !!(query.d || query.on || query.f)
+  const m = MODELS[k], { user, me, company, toast, fail } = useApp(), PAGE = Math.min(200, Math.max(10, +me.settings?.pageSize || 40)), fav = store.get('fav.' + k, []), home = fav.find(f => f.home), linked = !!(query.d || query.on || query.f || query.dash)
+  const [dash, setDash] = useState(() => fromDash(query)) // the dashboard row this list belongs to, with the search of that dashboard
   const [q, setQ] = useState(''), [typed, setTyped] = useState('')
   const [named, setNamed] = useState(() => (query.f ? [query.f] : linked ? [] : home?.named ?? m.defaultFilters ?? []))
   const [custom, setCustom] = useState(() => (query.on ? [{ field: query.on, op: 'gte', value: query.from }, { field: query.on, op: 'lte', value: query.to }] : linked ? [] : home?.custom ?? []))
@@ -18,12 +19,13 @@ export function List({ k, query }) {
   const [view, setView] = useState(() => (linked ? 'list' : store.get('view.' + k, m.views[0]))), [cols, setCols] = useState(() => store.get('cols.' + k, m.columns)), [picked, setPicked] = useState(new Set()), [dialog, setDialog] = useState(null)
   const domain = useMemo(() => { try { return JSON.parse(query.d || '{}') } catch { return {} } }, [query.d])
   useEffect(() => { const t = setTimeout(() => { setQ(typed); setPage(0) }, 250); return () => clearTimeout(t) }, [typed])
-  const opt = { q, named, custom, domain, company, sort }, kanbanKey = m.kanbanBy || (m.states ? 'state' : m.groupBy[0]), by = view === 'kanban' ? groupBy || kanbanKey : view === 'list' ? groupBy : ''
+  const opt = { q, named, custom, domain, company, sort, ...(dash && { dash: { name: dash.name, card: dash.card, key: dash.key, s: dash.s } }) }, kanbanKey = m.kanbanBy || (m.states ? 'state' : m.groupBy[0]), by = view === 'kanban' ? groupBy || kanbanKey : view === 'list' ? groupBy : ''
   const shape = view + by, { data: got, loading, error, reload } = useLoad(async () => ({ shape, ...(['calendar', 'activity'].includes(view) ? { rows: [], total: null } : await api(`m/${k}/search`, { ...opt, groupBy: by, skip: page * PAGE, limit: PAGE })) }), [k, view, by, page, JSON.stringify(opt)])
   const data = got?.shape === shape ? got : null // rows fetched for another view or grouping do not fit this one
-  const rows = data?.rows || data?.groups?.flatMap(g => g.rows) || [], write = can(user, k), creatable = can(user, k, 'create') && !m.noCreate
-  const open = d => { lastList.k = k; lastList.ids = [...new Set(rows.map(r => r._id))]; m.editable ? setDialog({ edit: d._id }) : go(`m/${k}/${d._id}`) }
-  const flip = n => { setPage(0); setNamed(x => (x.includes(n) ? x.filter(y => y !== n) : [...x, n])) }, addCustom = (...c) => { setPage(0); setCustom(x => [...x.filter(y => !c.some(z => z.field === y.field && z.op === y.op)), ...c]) }
+  const rows = data?.rows || data?.groups?.flatMap(g => g.rows) || [], write = can(user, k), creatable = can(user, k, 'create') && !m.noCreate && (!dash || dash.chart)
+  const open = d => { lastList.k = k; lastList.ids = [...new Set(rows.map(r => r._id))]; m.editable ? setDialog({ edit: d._id }) : go(`m/${k}/${d._id}${dash ? '?dash=' + encodeURIComponent(JSON.stringify(dash)) : ''}`) }
+  const setSearch = s => { setPage(0); setDash({ ...dash, s }) }, theirs = dash?.s?.named || []
+  const flip = n => { if (theirs.includes(n)) return setSearch({ ...dash.s, named: theirs.filter(x => x !== n) }); setPage(0); setNamed(x => (x.includes(n) ? x.filter(y => y !== n) : [...x, n])) }, addCustom = (...c) => { setPage(0); setCustom(x => [...x.filter(y => !c.some(z => z.field === y.field && z.op === y.op)), ...c]) }
   const pickView = v => { store.set('view.' + k, v); setView(v); setPage(0) }
   const setFav = list => { store.set('fav.' + k, list); toast('Favourites updated') }
   const exportCsv = async all => { try { const r = all ? (await api(`m/${k}/search`, { ...opt, limit: 5000 })).rows : rows.filter(r => picked.has(r._id)); const fs = cols.map(c => fieldOf(m, c)); download(`${m.label}.csv`, toCsv([fs.map(f => f.label), ...r.map(d => cols.map((c, i) => { const v = valueAt(d, c); return isNum(fs[i]) ? v ?? '' : show(fs[i], v) }))])); toast(`${r.length} rows exported`) } catch (e) { fail(e) } }
@@ -33,19 +35,20 @@ export function List({ k, query }) {
   const parent = ['house', 'master', 'job'].find(p => domain[p + '.id'])
   const chargeAction = async key => { try { toast((await api('m/charge/list-action', { key, by: parent, id: domain[parent + '.id'], kind: domain.kind })).message); reload() } catch (e) { fail(e) } }
   const label = f => (f.key.includes('.') ? f.label : f.label)
-  return <div className="page">
+  return <div className="page">{dash && <DashCrumb at={dash} />}
     <div className="bar">
       <div className="bar-left">{creatable && <Btn kind="primary" icon="plus" onClick={create}>Create</Btn>}{write && m.listActions && parent && domain.kind && <><Btn onClick={() => chargeAction('fetchTariff')}>Fetch Tariff</Btn><Btn onClick={() => chargeAction('fetchFromQuote')}>Fetch From Quote</Btn></>}
         {creatable && <Btn icon="etl" onClick={() => setDialog({ import: true })}>{m.importable ? 'Import Schedules' : 'Import'}</Btn>}{creatable && m.upload && <Btn icon="clip" onClick={() => setDialog({ upload: true })}>{m.upload.label}</Btn>}<Btn icon="open" onClick={() => exportCsv(true)}>Export</Btn>
         {parent && <a className="btn ghost" href={`#/m/${parent}/${domain[parent + '.id']}`}>Back to {MODELS[parent].label.toLowerCase()}</a>}</div>
       <div className="searchbox"><Icon n="search" size={16} />
         {Object.entries(domain).map(([key, v]) => <span className="chip" key={key}>{label(fieldOf(m, key.replace('.id', '')))}: {key.endsWith('.id') ? rows[0] && valueAt(rows[0], key.replace('.id', '.name')) || '…' : v === null ? 'Not set' : listLabel(fieldOf(m, key)?.opt, v)}<button aria-label="Remove filter" onClick={() => go('m/' + k)}>×</button></span>)}
+        {dash?.s && !dash.chart && <Chips name={dash.name} s={dash.s} set={setSearch} />}
         {named.map(n => <span className="chip" key={n}>{n}<button aria-label={`Remove ${n}`} onClick={() => flip(n)}>×</button></span>)}
         {custom.map((c, i) => <span className="chip" key={i}>{fieldOf(m, c.field).label} {OPS(fieldOf(m, c.field)).find(o => o[0] === c.op)?.[1]} {isDate(fieldOf(m, c.field)) ? date(c.value) : String(c.value ?? '')}<button aria-label="Remove filter" onClick={() => setCustom(x => x.filter((_, j) => j !== i))}>×</button></span>)}
         {groupBy && <span className="chip group">By {fieldOf(m, groupBy).label}<button aria-label="Remove grouping" onClick={() => setGroupBy('')}>×</button></span>}
         <input type="search" aria-label={`Search ${m.label}`} placeholder={`Search ${m.label.toLowerCase()}`} value={typed} onChange={e => setTyped(e.target.value)} /></div>
       <div className="bar-right">
-        <Menu label="Filters" icon="filter"><FilterMenu {...{ m, named, flip, addCustom }} /></Menu>
+        <Menu label="Filters" icon="filter"><FilterMenu {...{ m, named: [...named, ...theirs], flip, addCustom }} /></Menu>
         <Menu label="Group by" icon="group">{[...new Set([...m.groupBy, ...m.dateFilters])].map(g => <Item key={g} on={groupBy === g} onClick={() => { setPage(0); setGroupBy(groupBy === g ? '' : g) }}>{fieldOf(m, g).label}</Item>)}<div className="sub"><label>Any other field<select value="" onChange={e => { setPage(0); setGroupBy(e.target.value) }}><option value="">Choose</option>{Object.values(m.fields).filter(f => ['sel', 'rel', 'bool', 'radio', 'tags', 'date', 'text'].includes(f.type)).map(f => <option key={f.key} value={f.key}>{f.label}</option>)}</select></label></div></Menu>
         <Menu label="Favourites" icon="star" align="right">{fav.map(f => <div className="row" key={f.name}><Item on={!!f.home} onClick={() => { setNamed(f.named); setCustom(f.custom); setGroupBy(f.groupBy); setPage(0) }}>{f.name}</Item><Btn icon="trash" kind="ghost" aria-label={`Delete ${f.name}`} onClick={() => setFav(fav.filter(x => x !== f))} /></div>)}
           <form className="sub" onSubmit={e => { e.preventDefault(); const d = new FormData(e.target), name = d.get('name').trim(); if (name) setFav([...fav.filter(f => f.name !== name).map(f => (d.get('home') ? { ...f, home: false } : f)), { name, home: !!d.get('home'), named, custom, groupBy }]) }}><label>Save current search<input name="name" required placeholder="Name" /></label><label className="inline"><input type="checkbox" name="home" />Use when I open this list</label><button className="btn" data-close="">Save</button></form></Menu>
@@ -65,12 +68,10 @@ export function List({ k, query }) {
 }
 
 function FilterMenu({ m, named, flip, addCustom }) {
-  const [c, set] = useState({ field: m.columns.find(x => m.fields[x]) || Object.keys(m.fields)[0], op: 'has', value: null }), all = Object.values(m.fields).filter(f => !['password', 'area', 'image'].includes(f.type)), f = fieldOf(m, c.field), ops = OPS(f), op = ops.some(o => o[0] === c.op) ? c.op : ops[0][0]
+  const [c, set] = useState({ field: m.columns.find(x => m.fields[x]) || Object.keys(m.fields)[0], op: 'has', value: null })
   return <>{m.filters.map(([n]) => <Item key={n} keep on={named.includes(n)} onClick={() => flip(n)}>{tr(n)}</Item>)}
     <div className="sub"><label>Date range<select value="" onChange={e => { const [fld, i] = e.target.value.split('|'), r = ranges()[i]; addCustom({ field: fld, op: 'gte', value: r[1] }, { field: fld, op: 'lte', value: isLongDate(m, fld) ? r[2] + 'T23:59' : r[2] }) }}><option value="">Choose</option>{m.dateFilters.map(d => <optgroup key={d} label={fieldOf(m, d).label}>{ranges().map((r, i) => <option key={i} value={`${d}|${i}`}>{r[0]}</option>)}</optgroup>)}</select></label></div>
-    <form className="sub" onSubmit={e => { e.preventDefault(); addCustom({ field: c.field, op, value: f.type === 'rel' ? c.value?.name ?? c.value : c.value ?? (f.type === 'bool' ? false : '') }) }}><label>Custom filter<select value={c.field} onChange={e => set({ field: e.target.value, op: 'has', value: null })}>{[...all, ...(m.states ? [SYSTEM.state] : [])].map(x => <option key={x.key} value={x.key}>{x.label}</option>)}</select></label>
-      <select aria-label="Condition" value={op} onChange={e => set({ ...c, op: e.target.value })}>{ops.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-      {!['set', 'unset'].includes(op) && <Input bare f={['rel', 'tags', 'state'].includes(f.type) ? { ...f, type: f.type === 'state' ? 'state' : 'text' } : f.type === 'sel' && op === 'has' ? { ...f, type: 'text' } : f} states={m.states} value={c.value} onChange={value => set({ ...c, value })} />}<button className="btn">Add filter</button></form></>
+    <form className="sub" onSubmit={e => { e.preventDefault(); addCustom(asValue(m, c)) }}><b>{tr('Custom filter')}</b><Condition {...{ m, c, set }} /><button className="btn">Add filter</button></form></>
 }
 const isLongDate = (m, k) => fieldOf(m, k).type === 'dt'
 

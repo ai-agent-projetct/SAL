@@ -87,6 +87,13 @@ The number in brackets is the feature number in the proposal document.
 
 ## Excel files, passwords, containers, masters and pictures
 
+- Dashboards: Quote, Onboarding, Shipment and Carrier Booking, as tabs of the Dashboard section. The Action Centre is under Operations.
+  - Cards are tables of five rows with a counter, paging, View and an Excel download. Some have a pie, doughnut or bar chart, and some let you choose 5, 10, 15 or 20 rows. A click on a part of a chart opens its records.
+  - View opens exactly the records the row counts, inside the Dashboard section, with a path back. The search stays on. The address holds the search, so Back and a reload keep it.
+  - The search bar has typed searches per field, Filters (with months, quarters and years of each date), custom filters whose conditions are joined with "or", and Favorites. A favourite can open by default and can be shared with all users. Filters of one group are joined with "or", groups with "and".
+  - Quote, Shipment and Carrier Booking start with Current Month. Cancelled quotes and cancelled carrier bookings are not counted, except in the Cancelled column of Top 5 Customers. Converted means the quote is Accepted and a shipment or job was made from it. Without a shipment or job, Lost is Rejected or Expired, and everything else is Pending. A quote that has a shipment but is no longer Accepted is in none of the three. The status card counts vendor rate steps as Draft or Renegotiate. Margin % is the margin divided by the cost.
+  - Carrier Booking counts master shipments with a carrier. Transporters come from the carrier bookings of those master shipments.
+- Archived contacts are hidden in lists until the Archived filter is on.
 - Excel: the Excel button on reports and dashboards writes an .xlsx file with real numbers and dates. Text is never stored as a formula. Saved and scheduled reports can be Excel too. Lists are exported as CSV so that they can be imported again.
 - Forgotten password: the sign-in page takes an email and always gives the same answer. Every administrator gets one open activity. Create Password Reset Link on the user shows a link once. It works once, for 24 hours, and a new link replaces the old one. A changed password ends all sessions of the user.
 - Container numbers: new numbers on sea shipments follow ISO 6346, including the check digit. Spaces and dashes are removed. Numbers already on the shipment or in the Container Number list are accepted as they are.
@@ -118,7 +125,7 @@ The number in brackets is the feature number in the proposal document.
 - Carrier events update milestones every six hours. Dates typed by a person are not changed. Ports on the way do not count as origin or destination.
 - A customer pays an open invoice on the provider's page. The payment is booked once, after the provider confirms it. If the amount differs or the invoice changed, a note on the invoice asks finance to act.
 - A report schedule can upload its file to an SFTP folder. The file also stays under Download Report.
-- After the password, staff choose the company and the fiscal year. The year sets the default period of reports and dashboards.
+- After the password, staff choose the company and the fiscal year. The year sets the default period of reports.
 
 ### Layout sent to an e-invoice provider
 

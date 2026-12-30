@@ -7,7 +7,8 @@ import { HIDDEN, LISTS, MASTER_LIST, MODELS, PORTAL_ROLES, PRIVATE, WRITE, can }
 import { close, col, connect, db } from './db.js'
 import { Fail, addDays, audit, buildQuery, chat, clean, create, get, hash, link, model, now, num, remove, search, setting, today, update, verify } from './core.js'
 import { chargeListAction, importRows, runAction } from './actions.js'
-import { actionCentre, analyticBalance, dash, entriesOf, flow, report } from './reports.js'
+import { behind, dashboard, dropFavourite, saveFavourite } from './dash.js'
+import { actionCentre, analyticBalance, entriesOf, flow, report, targets } from './reports.js'
 import { applyGroups, guardRecord, limited } from './access.js'
 import { languageOf, printWord, wordReports } from './more.js'
 import { saveReport, startJobs } from './jobs.js'
@@ -89,7 +90,7 @@ const ids = b => { const a = (Array.isArray(b?.ids) ? b.ids : []).map(Number).fi
 const each = async (list, fn) => { const errors = []; let done = 0; for (const id of list) try { await fn(id); done++ } catch (e) { if (!e.status) throw e; errors.push(e.message) } return { done, errors } }
 
 app.get('/api/names/:k', async (req, res) => { if (['user', 'connection'].includes(req.params.k) && !req.user.api) model(req.params.k); else readable(req, req.params.k); const { rows } = await search(req.params.k, { q: String(req.query.q || ''), limit: 12, named: req.query.f ? [String(req.query.f)] : [] }, req.user); res.json(rows.map(link)) })
-app.post('/api/m/:k/search', async (req, res) => { readable(req, req.params.k); res.json(await search(req.params.k, req.body || {}, req.user)) })
+app.post('/api/m/:k/search', async (req, res) => { const { k } = req.params, opt = req.body || {}; readable(req, k); const b = opt.dash && await behind(opt.dash, k, req.user); res.json(await search(k, b ? { ...opt, named: [...(opt.named || []), ...b.named] } : opt, req.user, b?.extra)) })
 app.post('/api/m/charge/list-action', async (req, res) => { writable(req, 'charge'); const { key, by, id, kind } = req.body || {}; await guardRecord(req.user, String(by), id); res.json(await chargeListAction(key, by, id, kind, req.user)) })
 app.post('/api/m/:k/bulk', async (req, res) => {
   const { k } = req.params, m = model(k), { field, value } = req.body || {}, f = Object.hasOwn(m.fields, field) && m.fields[field]
@@ -154,7 +155,10 @@ app.get('/api/openapi.json', (req, res) => res.json(openApi(`${req.protocol}://$
 app.get('/api/report/:key', async (req, res) => res.json(await report(req.params.key, req.query)))
 // Keeps the report as a file under ETL, Download Report.
 app.post('/api/report/:key/save', async (req, res) => { const { format, ...q } = req.body || {}, d = await saveReport(req.params.key, q, req.user, format); res.json({ open: `m/downloadReport/${d._id}`, message: 'Saved under ETL, Download Report' }) })
-app.get('/api/dash/:name', async (req, res) => res.json(await dash(req.params.name, req.query)))
+app.get('/api/dash/target', async (req, res) => res.json(await targets(Number(req.query.company) || null)))
+app.post('/api/dash/:name', async (req, res) => res.json(await dashboard(req.params.name, req.body || {}, req.user)))
+app.post('/api/dash/:name/favourite', async (req, res) => res.json(await saveFavourite(req.params.name, req.body, req.user)))
+app.delete('/api/dash/:name/favourite/:id', async (req, res) => res.json(await dropFavourite(req.params.name, req.params.id, req.user)))
 app.use('/api', () => { throw new Fail('Not found', 404) })
 
 await connect()

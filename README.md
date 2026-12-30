@@ -49,7 +49,8 @@ To use your own MongoDB or Atlas, set `MONGO_URL` in `.env`. See `.env.example` 
 - `server/portal.js`: customer and vendor portal
 - `server/jobs.js`: report schedules and webhooks
 - `server/links.js`: connections to outside systems; `server/pay.js`: online payment; `server/ocr.js`: scans
-- `server/reports.js`: reports and dashboards
+- `server/reports.js`: reports
+- `server/dash.js`: the four dashboards and their saved searches; `client/src/board.jsx` shows them
 - `client/src/`: the interface
 - `docs/SPEC.md`: the functional specification
 

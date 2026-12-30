@@ -365,23 +365,27 @@ async function refresh(k, id) {
 // ---------- search ----------
 const OPS = { is: v => v, not: v => ({ $ne: v }), has: v => ({ $regex: esc(v), $options: 'i' }), gte: v => ({ $gte: v }), lte: v => ({ $lte: v }), set: () => ({ $nin: [null, '', false] }), unset: () => ({ $in: [null, '', false] }) }
 const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-function tokens(o, user) {
+export function tokens(o, user) {
   return JSON.parse(JSON.stringify(o, (_, v) => (v === '$me' ? user._id : v === '$today' ? today() : v === '$month' ? { $regex: '^' + today().slice(0, 7) } : v)))
 }
 const path = (f, key) => (f.type === 'rel' ? key + '.name' : key)
-export function buildQuery(m, { q, named = [], custom = [], domain = {}, company } = {}, user) {
-  const and = []
-  if (q) and.push({ $or: ['ref', 'state', ...Object.values(m.fields).filter(f => ['text', 'area', 'email', 'rel', 'sel', 'tags'].includes(f.type)).map(f => path(f, f.key))].map(p => ({ [p]: { $regex: esc(q), $options: 'i' } })) })
+export const anywhere = (m, q) => ({ $or: ['ref', 'state', ...Object.values(m.fields).filter(f => ['text', 'area', 'email', 'rel', 'sel', 'tags'].includes(f.type)).map(f => path(f, f.key))].map(p => ({ [p]: { $regex: esc(q), $options: 'i' } })) })
+export function condition(m, { field, op, value }) {
+  const f = Object.hasOwn(m.fields, field) || Object.hasOwn(SYSTEM, field) ? fieldOf(m, field) : null
+  if (!f || !Object.hasOwn(OPS, op)) throw new Fail('Unknown filter')
+  if (op === 'has' && ['sel', 'radio'].includes(f.type)) { const w = String(value ?? '').toLowerCase(); return { [field]: { $in: listEntries(f.opt).filter(([c, l]) => `[${c}] ${l}`.toLowerCase().includes(w)).map(e => e[0]) } } } // finds the word on the screen, not only the code
+  const v = ['num', 'money'].includes(f.type) ? Number(value) : f.type === 'bool' ? value === true || value === 'true' : String(value ?? '')
+  return { [path(f, field)]: OPS[op](v) }
+}
+// `extra` is a ready query from the server itself, never from the browser.
+export function buildQuery(m, { q, named = [], custom = [], domain = {}, company } = {}, user, extra) {
+  const and = extra ? [extra] : []
+  if (q) and.push(anywhere(m, q))
+  if (m.fields.archived && !named.includes('Archived') && !custom.some(c => c.field === 'archived')) and.push({ archived: { $ne: true } })
   for (const n of named) { const f = m.filters.find(x => x[0] === n); if (f) and.push(tokens(f[1], user)) }
-  const condition = ({ field, op, value }) => {
-    const f = Object.hasOwn(m.fields, field) || Object.hasOwn(SYSTEM, field) ? fieldOf(m, field) : null
-    if (!f || !Object.hasOwn(OPS, op)) throw new Fail('Unknown filter')
-    const v = ['num', 'money'].includes(f.type) ? Number(value) : f.type === 'bool' ? value === true || value === 'true' : String(value ?? '')
-    return { [path(f, field)]: OPS[op](v) }
-  }
-  and.push(...custom.map(condition))
+  and.push(...custom.map(c => condition(m, c)))
   if (user?.access?.[m.key]?.read === false) and.push({ _id: -1 })
-  if (user?.rules?.[m.key]) and.push({ $or: user.rules[m.key].map(rs => ({ $and: rs.map(r => condition({ ...r, value: r.value === '$me' ? user.name : r.value })) })) }) // each group shows its own part
+  if (user?.rules?.[m.key]) and.push({ $or: user.rules[m.key].map(rs => ({ $and: rs.map(r => condition(m, { ...r, value: r.value === '$me' ? user.name : r.value })) })) }) // each group shows its own part
   for (const [k, v] of Object.entries(domain)) {
     const base = k.replace(/\.id$/, ''), [line, c] = base.split('.'), f = fieldOf(m, base) || (m.lines[line]?.cols || []).find(x => x.key === c)
     if (!f || v === Object(v)) throw new Fail('Unknown filter')
@@ -390,8 +394,8 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
   if (company && m.fields.company) and.push({ 'company.id': { $in: [Number(company), null] } })
   return and.length ? { $and: and } : {}
 }
-export async function search(k, opt, user) {
-  const m = model(k), where = buildQuery(m, opt, user), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
+export async function search(k, opt, user, extra) {
+  const m = model(k), where = buildQuery(m, opt, user, extra), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
   const sf = opt.sort && fieldOf(m, opt.sort.field), sort = sf ? { [path(sf, opt.sort.field)]: opt.sort.dir === -1 ? -1 : 1, _id: -1 } : m.simple ? { name: 1 } : { _id: -1 }
   const proj = { projection: { pass: 0, keyHash: 0, secret: 0, ...Object.fromEntries(Object.values(m.fields).filter(f => f.type === 'image').map(f => [f.key, 0])) } }, find = (w, n, s = 0) => col(k).find(w, proj).sort(sort).skip(s).limit(n).toArray()
   if (opt.groupBy) {

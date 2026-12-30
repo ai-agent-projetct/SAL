@@ -5,7 +5,8 @@ import { close, col, connect, db } from './db.js'
 import { clean, create, get, link, remove, search, today, update } from './core.js'
 import { parseCsv, toCsv } from '../shared/csv.js'
 import { ACTIONS, importRows, runAction } from './actions.js'
-import { REPORTS, dash, journal, report } from './reports.js'
+import { REPORTS, journal, report } from './reports.js'
+import { behind, dashboard, dropFavourite, favourites, periods, saveFavourite } from './dash.js'
 import { indexes, seed } from './seed.js'
 
 let n = 0
@@ -33,7 +34,25 @@ await ok('all reports and dashboards run', async () => {
   await Promise.all(Object.keys(REPORTS).map(async k => { const r = await report(k, { from: '2020-01-01' }); assert.ok(r.title && r.cols.length && Array.isArray(r.rows), k) }))
   // every filter on every report, one at a time
   await Promise.all(Object.entries(REPORT_PARAMS).flatMap(([k, ps]) => ps.map(async f => { const v = f.type === 'sel' ? (listEntries(f.opt)[1] || listEntries(f.opt)[0])[0] : 1; const r = await report(k, { from: '2020-01-01', [f.key]: v }); assert.ok(Array.isArray(r.rows), `${k} ${f.key}`) })))
-  await Promise.all(['shipment', 'quote', 'booking', 'onboarding', 'target'].map(x => dash(x, {})))
+  await Promise.all(['shipment', 'quote', 'booking', 'onboarding'].map(x => dashboard(x, {}, admin)))
+})
+await ok('dashboards: View lists exactly the records a row counts, under every search', async () => {
+  const Y = today().slice(0, 4), models = { quote: 'quote', shipment: 'house', booking: 'master', onboarding: 'org' }, viewed = async (name, s, c, r) => { const b = await behind({ name, card: c?.key, key: r?.key, s }, models[name], admin); return (await search(models[name], { named: b.named, limit: 1 }, admin, b.extra)).total }
+  for (const [name, searches] of Object.entries({ quote: [{}, { named: ['Current Month', 'Draft'] }, { find: [{ field: 'state', value: 'acc' }] }, { find: [{ field: 'houseBl', value: 'p' }] }, { find: [{ field: 'jobNo', value: 'j' }] }], shipment: [{}, { named: ['Open House'], dates: [['date', ['q1', 'q4', 'y' + Y]]] }, { find: [{ field: 'transportMode', value: 'sea' }, { field: 'transportMode', value: 'air' }] }, { custom: [[{ field: 'teu', op: 'gte', value: 1 }]] }], booking: [{}, { find: [{ field: 'houses', value: 'h' }] }], onboarding: [{}, { named: ['Archived'] }, { named: ['Companies', 'Customer Invoices'] }] }))
+    for (const s of searches) { const d = await dashboard(name, { s }, admin); let rows = 0; for (const c of d.items.filter(x => x.rows)) for (const r of c.rows) { rows++; const n = c.key === 'customer' && name === 'quote' ? r.nums.at(-1) : c.key === 'customer' && name === 'shipment' ? null : r.nums[0], got = await viewed(name, s, c, r); if (n === null) assert.ok(got > 0); else assert.equal(got, n, `${name} ${JSON.stringify(s)} ${c.title}: ${r.name}`); assert.ok(r.name.length === c.heads.length && r.name.every(Boolean)) } if (!Object.keys(s).length) assert.ok(rows > 1, name) }
+  const all = await dashboard('shipment', { s: {} }, admin), byAgent = all.items.find(c => c.key === 'agent').rows.reduce((s, r) => s + r.nums[0], 0); assert.equal(byAgent, all.items[0].value); assert.equal(await viewed('shipment', {}), all.items[0].value)
+  const bl = await col('house').findOne({ quote: { $ne: null } }); await col('house').updateOne({ _id: bl._id }, { $set: { hblNo: 'BLQUOTE7' } }); assert.equal((await dashboard('quote', { s: { find: [{ field: 'houseBl', value: 'blquote7' }] } }, admin)).items[0].value, 1)
+  // a quote with a shipment is converted only while it is Accepted; vendor rate steps count as Draft
+  const card = async k => Object.fromEntries((await dashboard('quote', { s: {} }, admin)).items.find(c => c.key === k).rows.map(r => [r.name[0], r.nums[0]])), was = await card('outcome'), won = await col('quote').findOne({ state: 'Accepted', convertedTo: { $nin: [null, ''] } }), put = state => col('quote').updateOne({ _id: won._id }, { $set: { state } })
+  for (const st of ['Sent', 'Rejected']) { await put(st); assert.deepEqual(await card('outcome'), { ...was, 'Converted as Booking': was['Converted as Booking'] - 1 }) } await put('Accepted')
+  const before = (await card('status')).Draft || 0; await put('Vendor Rate Submitted'); assert.equal((await card('status')).Draft, before + 1); assert.equal((await card('status'))['Vendor Rate Submitted'], undefined); await put('Accepted')
+  // filters of one group add up, groups narrow each other
+  const total = async s => (await dashboard('quote', { s }, admin)).items[0].value, [d, a, both] = [await total({ named: ['Draft'] }), await total({ named: ['Accepted'] }), await total({ named: ['Draft', 'Accepted'] })]; assert.equal(d + a, both); assert.ok(await total({ named: ['Draft', 'My Quotes'] }) <= d)
+  assert.deepEqual(periods(['m12', 'q1', 'y2025']), [['2025-12-01', '2026-01-01'], ['2025-01-01', '2025-04-01']]); assert.deepEqual(periods(['y2026', 'y2025']), [['2026-01-01', '2027-01-01'], ['2025-01-01', '2026-01-01']])
+  for (const s of [{ dates: [['date', ['m13', 'y2026']]] }, { dates: [['pass', ['y2026']]] }, { find: [{ field: 'nope', value: 'x' }] }, { custom: [[{ field: 'state', op: '$where', value: 'x' }]] }, { find: 'x' }]) await assert.rejects(dashboard('shipment', { s }, admin), /Unknown filter/); await assert.rejects(behind({ name: 'quote' }, 'house', admin)); await assert.rejects(behind({ name: 'quote', card: 'user', key: '{"$ne":1}' }, 'quote', admin), /Unknown dashboard row/)
+  // favourites: the default opens by itself, a shared one is seen by all, only its owner or an administrator deletes it
+  const sales = await col('user').findOne({ role: 'Sales' }), s = { named: ['Rejected'] }; await saveFavourite('quote', { name: 'Lost', s, home: true, shared: true }, sales); assert.deepEqual((await dashboard('quote', {}, sales)).s, s); const f = (await favourites('quote', admin))[0]; assert.ok(f.shared && !f.mine)
+  await assert.rejects(saveFavourite('quote', { name: 'Lost', s }, sales), /already/); await assert.rejects(dropFavourite('quote', f._id, await col('user').findOne({ role: 'Operations' })), /Only the person/); assert.equal((await dropFavourite('quote', f._id, admin)).length, 0)
 })
 await ok('every list searches, sorts and groups', async () => {
   for (const m of Object.values(MODELS)) { await search(m.key, { q: 'a.(', named: m.filters.map(f => f[0]), sort: { field: m.columns[0], dir: 1 } }, admin); for (const g of m.groupBy) await search(m.key, { groupBy: g }, admin) }
