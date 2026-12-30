@@ -8,7 +8,12 @@ import { addDays, addMonths, create, link, refreshFin, syncLists, today, update 
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
 export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
-export async function topUp() { await masters(); await second(); await third() }
+export async function topUp() { await masters(); await second(); await third(); await fourth() }
+async function fourth() { // a payment way that lets customers save the dummy card
+  if (await db.collection('meta').findOne({ _id: 'topup-4' })) return
+  if (!await col('paymentAcquirer').findOne({ saveMethods: true })) await create('paymentAcquirer', { name: 'Dummy payment', mode: 'Dummy', saveMethods: true, active: true }, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true })
+  await db.collection('meta').updateOne({ _id: 'topup-4' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
 async function second() { // added with the second round of fields
   if (await db.collection('meta').findOne({ _id: 'topup-2' })) return
   const add = (k, body) => create(k, body, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true }), groups = await col('accountGroup').find().toArray()

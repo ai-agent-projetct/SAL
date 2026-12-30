@@ -2,10 +2,10 @@
 import express from 'express'
 import { Binary, ObjectId } from 'mongodb'
 import { col, db } from './db.js'
-import { Fail, chat, create, get, now, num, round, setting, today, update } from './core.js'
+import { Fail, chat, create, get, now, num, remove, round, setting, today, update } from './core.js'
 import { runAction } from './actions.js'
 import { exposure } from './features.js'
-import { canPay, confirmPayment, payDummy, startPayment } from './pay.js'
+import { canPay, canSave, confirmPayment, payDummy, savedFor, startPayment } from './pay.js'
 
 export const portal = express.Router()
 const take = (d, ...keys) => Object.fromEntries(keys.map(k => [k, d[k]?.name && d[k].id !== undefined ? d[k].name : d[k] ?? null]))
@@ -55,9 +55,10 @@ cust.post('/job/:k/:id/message', async (req, res) => { const d = await job(req),
 cust.post('/job/:k/:id/file', raw, async (req, res) => { if (await setting('portalUpload') === 'No') throw new Fail('Uploading is switched off. Please send the document by email.', 403); const d = await job(req); await store(req, req.params.k, d._id); res.json({ message: 'Uploaded' }) })
 const invoice = async req => { const d = await mine(req, 'proforma', req.params.id, 'customer'); if (!d.booked) throw new Fail('This record does not exist or was deleted', 404); return d }
 cust.post('/invoice/:id/pay', async (req, res) => res.json(await startPayment(await invoice(req), req.user.email, process.env.PUBLIC_URL?.replace(/\/+$/, '') || `${req.protocol}://${req.get('host')}`)))
-cust.post('/invoice/:id/dummy', async (req, res) => res.json(await payDummy(await invoice(req), req.body)))
+cust.post('/invoice/:id/dummy', async (req, res) => res.json(await payDummy(await invoice(req), req.body, req.user.name)))
+cust.post('/method/:id/remove', async (req, res) => { const m = (await savedFor(req.org._id)).find(x => x._id === Number(req.params.id)); if (!m) throw new Fail('This record does not exist or was deleted', 404); await remove('savedMethod', m._id, null); res.json({ message: 'Payment method removed' }) })
 cust.post('/invoice/:id/paid', async (req, res) => { const d = await invoice(req); res.json({ message: await confirmPayment(d._id) ? 'Payment received. Thank you.' : 'We have not received the payment yet. This page will show it as soon as it arrives.' }) })
-cust.get('/invoice/:id', async (req, res) => { const d = await invoice(req), c = d.company && await get('company', d.company.id); res.json({ ...invRow(d), payOnline: await canPay(d), reserved: num(d.authorised) || 0, note: await setting('invoiceNote'), customer: d.customer.name, address: d.customerAddress, seller: c && take(c, 'name', 'address', 'email', 'vat'), lines: (d.lines || []).map(l => ({ ...take(l, 'qty', 'price', 'subtotal', 'ppcc'), name: l.description || l.charge?.name })), payments: (d.payments || []).map(p => take(p, 'date', 'amount', 'reference')) }) })
+cust.get('/invoice/:id', async (req, res) => { const d = await invoice(req), c = d.company && await get('company', d.company.id); const payOnline = await canPay(d); res.json({ ...invRow(d), payOnline, ...(payOnline === 'dummy' ? { canSave: await canSave(), saved: (await savedFor(d.customer.id)).map(x => ({ id: x._id, name: x.name })) } : {}), reserved: num(d.authorised) || 0, note: await setting('invoiceNote'), customer: d.customer.name, address: d.customerAddress, seller: c && take(c, 'name', 'address', 'email', 'vat'), lines: (d.lines || []).map(l => ({ ...take(l, 'qty', 'price', 'subtotal', 'ppcc'), name: l.description || l.charge?.name })), payments: (d.payments || []).map(p => take(p, 'date', 'amount', 'reference')) }) })
 
 // ---------- vendors ----------
 const vend = express.Router(); portal.use('/vendor', only('Vendor'), vend)

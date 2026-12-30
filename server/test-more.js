@@ -8,7 +8,7 @@ import { buildQuery, create, get, model, search, today, addDays, update } from '
 import { close, col, connect, db } from './db.js'
 import { fill, sample, unzip, zip } from './docx.js'
 import { languageOf, printWord, wordReports } from './more.js'
-import { payDummy } from './pay.js'
+import { canSave, payDummy, savedFor } from './pay.js'
 import { entriesOf, journal, priceOf, report } from './reports.js'
 import { indexes, seed } from './seed.js'
 import { saveReport } from './jobs.js'
@@ -141,6 +141,39 @@ await ok('pictures: only real ones, not in lists or in the history', async () =>
   const pic = 'data:image/png;base64,iVBORw0KGgo=', c = await create('carrier', { name: 'Picture Line', logo: pic }, admin); assert.equal(c.logo, pic)
   for (const bad of ['data:image/svg+xml;base64,AAAA', 'javascript:alert(1)', 'data:image/png;base64,"><x', 'data:image/png;base64,' + 'A'.repeat(4e5)]) await assert.rejects(update('carrier', c._id, { logo: bad }, admin), /choose a PNG/)
   const row = (await search('carrier', { q: 'Picture Line' }, admin)).rows[0]; assert.equal(row.name, 'Picture Line'); assert.equal('logo' in row, false); await update('carrier', c._id, { logo: 'https://pictures.example/a.png' }, admin); assert.doesNotMatch(JSON.stringify(await db.collection('chatter').find({ model: 'carrier', id: c._id }).toArray()), /base64/)
+})
+
+await ok('quote charges summary by carrier and by mode', async () => {
+  const [c1, c2] = await col('carrier').find().limit(2).toArray(), item = await col('chargeMaster').findOne(), line = (carrier, more) => ({ include: true, charge: item._id, basis: 'Shipment', units: 1, buy: 10, sell: 15, carrier, ...more })
+  const q = await create('quote', { customer: org._id, multiCarrier: true, transportMode: 'SEA', charges: [line(c1._id), line(c1._id, { units: 2 }), line(c2._id), line(c2._id, { include: false })] }, admin), rows = async () => (await report('quoteChargesSummary', { quote: q._id })).rows
+  let r = await rows(); assert.equal(r.length, 2); assert.deepEqual(r.map(x => x.by).sort(), [c1.name, c2.name].sort()); assert.deepEqual([r.find(x => x.by === c1.name).units, r.find(x => x.by === c1.name).profit], [3, 15])
+  await update('quote', q._id, { multiCarrier: false, multimodalShipment: true, charges: [line(null, { legMode: 'AIR' }), line(null)] }, admin); r = await rows(); assert.equal(r.length, 2); assert.notEqual(r[0].by, r[1].by)
+})
+
+await ok('fetch invoice lines onto a draft bill', async () => {
+  const i = await invoice(120), b = await create('bill', { vendor: org._id, date: today() }, admin); await assert.rejects(act('bill', b, 'fetchInvoice'), /Not available/); await update('bill', b._id, { invoice: i._id }, admin)
+  await act('bill', b, 'fetchInvoice'); const d = await get('bill', b._id); near(d.untaxed, 120); assert.equal(d.currency.id, usd._id); await assert.rejects(act('bill', b, 'fetchInvoice'), /already has lines/)
+})
+
+await ok('e-invoice cancellation: request, call off, confirm, never on a paid invoice', async () => {
+  const make = async () => { const d = await invoice(50); await update('proforma', d._id, { eStatus: 'Accepted (simulated)', eCode: 'x', invoiced: true, eCountry: 'IN' }, admin, { internal: true }); return d }, state = async d => { const x = await get('proforma', d._id); return [x.eStatus, x.booked] }
+  const d = await make(); await assert.rejects(act('proforma', d, 'confirmECancel'), /Not available/); await assert.rejects(act('proforma', d, 'requestECancel'), /Give a reason/); await act('proforma', d, 'requestECancel', { reason: 'Wrong buyer' }); assert.deepEqual(await state(d), ['Cancellation Requested', true])
+  await act('proforma', d, 'callOffECancel'); assert.deepEqual(await state(d), ['Accepted (simulated)', true]); await act('proforma', d, 'requestECancel', { reason: 'Wrong buyer' }); await act('proforma', d, 'confirmECancel'); assert.deepEqual(await state(d), ['Cancelled', false]); assert.equal((await get('proforma', d._id)).eCode, null)
+  const p = await make(); await act('proforma', p, 'requestECancel', { reason: 'x' }); await act('proforma', p, 'payment', { amount: 10, date: today(), method: 'Cash' }); await assert.rejects(act('proforma', p, 'confirmECancel'), /has payments/); await balanced()
+})
+
+await ok('saved payment methods belong to one customer', async () => {
+  for (const a of await col('paymentAcquirer').find({ manual: true }).toArray()) await update('paymentAcquirer', a._id, { manual: false }, admin); process.env.DUMMY_PAYMENT = '1'; assert.equal(await canSave(), true)
+  const pay = async (x, b) => payDummy(await get('proforma', x._id), b, 'Person'), other = await col('org').findOne({ partyTypes: 'Customer', _id: { $ne: org._id } }), before = (await savedFor(org._id)).length; assert.equal(before, 0)
+  await assert.rejects(pay(await invoice(20), { method: 'Card', save: true, decline: true }), /declined/); assert.equal((await savedFor(org._id)).length, 0)
+  for (let i = 0; i < 2; i++) await pay(await invoice(20), { method: 'Card', save: true }); const [m, ...rest] = await savedFor(org._id); assert.equal(rest.length, 0)
+  const again = await invoice(30); await pay(again, { saved: m._id }); assert.equal((await get('proforma', again._id)).due, 0); await assert.rejects(pay(await invoice(40, { customer: other._id }), { saved: m._id }), /was removed/)
+})
+
+await ok('grant portal access: administrator only, one account, one link', async () => {
+  const o = await create('org', { name: 'Portal Test', partyTypes: ['Vendor'], email: 'Portal.Test@portlane.example.com' }, admin), sales = await col('user').findOne({ role: 'Sales' }); await assert.rejects(act('org', o, 'grantPortal', {}, sales), /Only an administrator/)
+  const r = await act('org', o, 'grantPortal'); assert.match(r.link.path, /^\/#\/reset\//); const u = await col('user').findOne({ email: 'portal.test@portlane.example.com' }); assert.deepEqual([u.role, u.org.id], ['Vendor', o._id]); assert.equal((await get('org', o._id)).vendorPortal, true)
+  await act('org', o, 'grantPortal'); assert.equal(await col('user').countDocuments({ 'org.id': o._id }), 1); await assert.rejects(act('org', org, 'grantPortal', { email: admin.email }), /already has this email/)
 })
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

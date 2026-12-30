@@ -42,13 +42,15 @@ function Job({ k, id }) {
     <Block title="Messages"><div className="portal-msg"><textarea rows={2} aria-label="Message" placeholder="Write to the team that handles this shipment" value={text} onChange={e => setText(e.target.value)} /><Btn kind="primary" disabled={busy || !text.trim()} onClick={() => send(`${at}/message`, { text }, () => { setText(''); reload() })}>Send</Btn></div><ol className="log">{d.messages.map(m => <li key={m._id}><div><b>{m.user}</b><time>{date(m.at)}</time></div><p>{m.text}</p></li>)}</ol></Block></>}</Page>
 }
 function DummyPay({ d, onClose, onPaid }) {
-  const [method, setMethod] = useState('Card'), [decline, setDecline] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const pay = async () => { setBusy(true); setError(''); try { onPaid((await api(`portal/customer/invoice/${d.id}/dummy`, { method, decline })).message) } catch (e) { setError(e.message); setBusy(false) } }
+  const [list, setList] = useState(d.saved || []), [saved, setSaved] = useState(list[0]?.id || 0), [save, setSave] = useState(false), [method, setMethod] = useState('Card'), [decline, setDecline] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const pay = async () => { setBusy(true); setError(''); try { onPaid((await api(`portal/customer/invoice/${d.id}/dummy`, saved ? { saved, decline } : { method, decline, save })).message) } catch (e) { setError(e.message); setBusy(false) } }
+  const drop = async x => { try { await api(`portal/customer/method/${x.id}/remove`, {}); setList(l => l.filter(y => y.id !== x.id)); if (saved === x.id) setSaved(0) } catch (e) { setError(e.message) } }
   return <Modal title="Dummy payment" onClose={onClose} foot={<><Btn onClick={onClose}>Go back</Btn><Btn kind="primary" disabled={busy} onClick={pay}>{busy ? 'Booking the payment' : `Pay ${money(d.due)} ${d.currency || ''}`}</Btn></>}>
     <p>For demonstration only. No money is moved and no card details are needed. The invoice will be marked as paid.</p>
     <Facts rows={[['Invoice', d.invoiceNo || d.ref], ['Amount due', `${money(d.due)} ${d.currency || ''}`]]} />
-    <div className="radios" role="radiogroup" aria-label="Pay by">{['Card', 'Bank transfer'].map(m => <label key={m}><input type="radio" name="pay-by" checked={method === m} onChange={() => setMethod(m)} />{m}</label>)}</div>
-    {method === 'Card' && <div className="dummy-card"><span>Dummy card</span><b>0000 0000 0000 0000</b><small>{d.customer}</small><small>No CVV, no OTP</small></div>}
+    <div className="radios" role="radiogroup" aria-label="Pay by">{list.map(x => <span key={x.id}><label><input type="radio" name="pay-by" checked={saved === x.id} onChange={() => setSaved(x.id)} />{x.name} (saved)</label> <Btn kind="ghost" onClick={() => drop(x)}>Remove</Btn></span>)}{['Card', 'Bank transfer'].map(m => <label key={m}><input type="radio" name="pay-by" checked={!saved && method === m} onChange={() => { setSaved(0); setMethod(m) }} />{m}</label>)}</div>
+    {!saved && method === 'Card' && <div className="dummy-card"><span>Dummy card</span><b>0000 0000 0000 0000</b><small>{d.customer}</small><small>No CVV, no OTP</small></div>}
+    {!saved && d.canSave && <label className="check"><input type="checkbox" checked={save} onChange={e => setSave(e.target.checked)} /> Save this payment method for next time</label>}
     <label className="check"><input type="checkbox" checked={decline} onChange={e => setDecline(e.target.checked)} /> Try a declined payment</label>
     {error && <p role="alert"><strong>{error}</strong></p>}
   </Modal>

@@ -1,5 +1,6 @@
 // Buttons that came from the last round of additions: post-dated cheques, transfers and refunds,
 // assets and deferrals, tariff tools, schedule lookups and sharing master charges over houses.
+import { randomBytes } from 'node:crypto'
 import { MEASURE } from '../shared/schema.js'
 import { LINE, release, runAction } from './actions.js'
 import { col, db } from './db.js'
@@ -7,6 +8,7 @@ import { Fail, addDays, chat, create, get, guardLock, kg, link, m3, now, num, re
 import { MORE, applyPayment, fetchLegs } from './features.js'
 import { chores } from './jobs.js'
 import { targetActual } from './reports.js'
+import { resetLink } from './reset.js'
 
 const set = (k, d, user, patch, note) => update(k, d._id, patch, user, { internal: true, note })
 const say = message => ({ message })
@@ -184,11 +186,24 @@ chores.push(autoPost)
 // Saved report files with an end date.
 chores.push(async () => { for (const d of await col('downloadReport').find({ expiresOn: { $gt: '', $lt: today() } }).toArray()) { await db.collection('files').deleteMany({ model: 'downloadReport', id: d._id }); await remove('downloadReport', d._id, null) } })
 
+// Makes the sign-in for a person of this customer or vendor and gives the link to choose a password.
+async function grantPortal(d, p, user) {
+  if (user.role !== 'Administrator') throw new Fail('Only an administrator can give portal access', 403)
+  const email = String(p.email || d.email || '').toLowerCase().trim(), role = p.role || (d.partyTypes?.includes('Vendor') && !d.partyTypes.includes('Customer') ? 'Vendor' : 'Customer'); if (!email) throw new Fail('Enter the email address of the person')
+  let u = await col('user').findOne({ email }); if (u && (u.org?.id !== d._id || u.role !== role)) throw new Fail('Another user already has this email'); if (u && !u.active) throw new Fail('This user is switched off. Switch it on under Administration, Users first.')
+  u ||= await create('user', { name: p.name || d.contactPerson || d.name, email, role, org: d._id, active: true, password: `${randomBytes(24).toString('base64url')}a1` }, user)
+  await set('org', d, user, { [role === 'Vendor' ? 'vendorPortal' : 'customerPortal']: true }, `${role} portal access given to ${email}`); const r = await resetLink(u, {}, user); return { message: 'Portal access given', link: { ...r.link, title: `Portal access for ${u.name}` } }
+}
 export const EXTRA = {
   rateProvider: { fetchRates },
   payment, pdc, asset, target, quote, house: { ...boxes('house'), async syncMbl(d, _, user) { if (!d.master) throw new Fail('Attach this house to a master shipment first'); return sendMbl(await get('master', d.master.id), [d], user) } },
   master: { ...boxes('master'), adjustCharges, fetchHouses, async syncMbl(d, _, user) { const houses = await openHouses(d); if (!houses.length) throw new Fail('Attach house shipments first'); return sendMbl(d, houses, user) }, async clearPackages(d, _, user) { await set('master', d, user, { containers: [], packages: [] }, 'All packages deleted'); return say('All packages deleted') } },
   proforma: { adjustDoc: adjustDoc('proforma'), pdcPay: pdcPay('proforma'), addCharges: addCharges('proforma', 'revenue'), rejectInvoice: refuse('proforma', 'Cancel') },
-  bill: { adjustDoc: adjustDoc('bill'), pdcPay: pdcPay('bill'), addCharges: addCharges('bill', 'cost'), rejectDraft: refuse('bill', 'Cancelled'), async sendBill(d, _, user) { await chat('bill', d._id, user, 'log', `Sent to ${d.vendor?.name} at ${now()} (email simulated)`); return say('Sent to the vendor (email simulated)') } },
+  org: { grantPortal },
+  bill: { async fetchInvoice(d, _, user) {
+    const i = await get('proforma', d.invoice.id); if (i.state === 'Cancel') throw new Fail(`${i.display} is cancelled`); if (d.lines?.length) throw new Fail('This bill already has lines. Delete them first.'); if (!i.lines?.length) throw new Fail(`${i.display} has no lines`)
+    const job = d.house || d.master || d.job ? {} : { house: i.house, master: i.master, job: i.job, chargeFrom: i.house ? 'House' : i.master ? 'Master' : i.job ? 'Service Job' : d.chargeFrom }
+    await set('bill', d, user, { ...job, currency: i.currency, lines: i.lines.map(({ charge, description, exRate, analytic, qty, price, tax }) => ({ charge, description, exRate, analytic, qty, price, tax })) }, `Lines taken from ${i.invoiceNo || i.ref}`); return say(`${i.lines.length} line${i.lines.length > 1 ? 's' : ''} taken from ${i.invoiceNo || i.ref}`)
+  }, adjustDoc: adjustDoc('bill'), pdcPay: pdcPay('bill'), addCharges: addCharges('bill', 'cost'), rejectDraft: refuse('bill', 'Cancelled'), async sendBill(d, _, user) { await chat('bill', d._id, user, 'log', `Sent to ${d.vendor?.name} at ${now()} (email simulated)`); return say('Sent to the vendor (email simulated)') } },
   sellTariff: tariff('sellTariff', 'sell'), buyTariff: tariff('buyTariff', 'buy'),
 }

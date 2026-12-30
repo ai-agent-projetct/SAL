@@ -1,6 +1,6 @@
 // Paying an invoice online, on the payment page of the provider. Card details never reach Portlane.
 import { col, db } from './db.js'
-import { Fail, chat, get, now, setting } from './core.js'
+import { Fail, chat, create, get, link, now, setting } from './core.js'
 import { keep } from './features.js'
 import { runAction } from './actions.js'
 import { chores } from './jobs.js'
@@ -11,7 +11,16 @@ const payable = d => d.booked && d.moveType === 'Pro Forma' && d.due > 0
 const payLink = async d => { const l = await linkFor(LINK.PAY, { company: d.company }); return l && !/missing/.test(keyStatus(l)) ? l : null }
 // The dummy payment moves no money but closes the invoice, so it works only with DUMMY_PAYMENT=1 and never next to a real provider.
 export const canPay = async d => payable(d) && !d.authorised && await setting('portalPay') !== 'No' && (await payLink(d) ? true : process.env.DUMMY_PAYMENT === '1' && !await linkFor(LINK.PAY, { company: d.company }) && 'dummy')
-export async function payDummy(d, { method, decline } = {}) {
+// A saved method is only a note that this customer pays by dummy card or bank transfer. No card details exist.
+export const canSave = async () => !!await col('paymentAcquirer').findOne({ active: true, saveMethods: true })
+export const savedFor = org => col('savedMethod').find({ 'org.id': org }).sort({ _id: 1 }).toArray()
+export async function payDummy(d, { method, decline, save, saved } = {}, who) {
+  if (saved) { method = (await savedFor(d.customer.id)).find(x => x._id === Number(saved))?.method; if (!method) throw new Fail('This saved payment method was removed. Choose another one.') }
+  const r = await bookDummy(d, { method, decline })
+  if (save === true && await canSave() && !(await savedFor(d.customer.id)).some(x => x.method === method)) await create('savedMethod', { name: method === 'Card' ? 'Dummy card ending 0000' : 'Dummy bank transfer', org: d.customer, method, savedBy: who || null }, null, { internal: true })
+  return r
+}
+async function bookDummy(d, { method, decline }) {
   if (!payable(d)) throw new Fail('There is nothing to pay on this invoice'); if (await canPay(d) !== 'dummy') throw new Fail('Dummy payment is not switched on')
   if (!['Card', 'Bank transfer'].includes(method)) throw new Fail('Choose how to pay'); if (decline) throw new Fail('The dummy payment was declined. Nothing was booked.')
   if (starting.has(d._id)) throw new Fail('This payment is already being booked', 409); starting.add(d._id)

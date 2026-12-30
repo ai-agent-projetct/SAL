@@ -94,6 +94,15 @@ The number in brackets is the feature number in the proposal document.
 - Sync MBL Number: on a master it copies the number to all its houses, on a house to that house only. Sea uses the MBL field, air the MAWB field.
 - Pictures: company and carrier logos, flags, and pictures of users, organizations and products are uploaded as PNG, JPG or WebP, or given as a web address. The browser reduces them to 480 pixels. The company logo is printed on documents.
 
+## Small extras
+
+- Quote, Charges Summary: opens the report Quote Charges Summary for that quote. Charges are grouped by carrier when the quote compares carriers, and by transport mode when it has several.
+- Bill, Fetch Invoice: choose a customer invoice on a draft bill without lines. Its lines, currency and job are copied to the bill.
+- E-invoice cancellation: Request EDI Cancellation needs a reason and an invoice without payments. Call Off EDI Cancellation keeps the invoice. Confirm EDI Cancellation cancels the invoice and releases its charges. Portlane does not send the cancellation to the authority; for a registered invoice it is made there first.
+- Saved payment methods: a customer can keep the dummy card or dummy bank transfer for the next payment and remove it again. This needs an active payment acquirer with Allow Saving Payment Methods. No card details exist or are stored.
+- Organization, Grant Portal Access (administrators only): makes the sign-in for one person, switches the portal on and shows a one-time link to choose a password. Doing it again for the same person gives a new link.
+- Company, Browser Icon: shown in the browser tab while that company is chosen at the top of the page.
+
 ## Connections to outside systems
 
 - Without an active connection every message keeps its simulated answer and says so. With one, a refusal or a lost answer is shown and never replaced by a simulated one.

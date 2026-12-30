@@ -6,6 +6,7 @@ import { col, db } from './db.js'
 import { parseCsv } from '../shared/csv.js'
 import { MODELS, NEXT, visible } from '../shared/schema.js'
 import { Fail, addDays, audit, chat, create, get, hooks, link, may, now, num, prepare, refreshFin, round, setting, today, unitsFor, update } from './core.js'
+import { release } from './actions.js'
 import { chores, runSchedule, sendHook } from './jobs.js'
 import { LINK, checkMessage, linkFor, testLink, transmit } from './links.js'
 import { rateOn } from './reports.js'
@@ -325,6 +326,16 @@ async function eInvoice(d, _, user, again) {
   const r = await deliver({ type: `E-invoice ${c}`, name: d.invoiceNo, at: { proforma: link(d), house: d.house, master: d.master }, content: body, ref, code }, lk, lk && await eDetails(d, co, org, c, base), user, again)
   await taxAnswer(d._id, r, user, c, at); return say(!r.real ? 'E-invoice prepared and accepted (simulated, no tax authority is connected)' : r.state === 'Rejected' ? `Not accepted. ${r.answer}` : r.answer)
 }
+// Portlane does not send the cancellation. For a registered invoice it is made at the authority, then confirmed here.
+const unpaid = d => { if (d.paid || d.authorised) throw new Fail('This invoice has payments or credit notes. Correct it with a credit note instead.') }
+const eCancel = {
+  async requestECancel(d, { reason }, user) {
+    if (!reason) throw new Fail('Give a reason'); unpaid(d); await set('proforma', d, user, { eStatus: 'Cancellation Requested', eBefore: d.eStatus, eCancelReason: reason }, `Cancellation of the e-invoice requested: ${reason}`)
+    return say(d.eStatus === 'Accepted' ? 'Marked as requested. Now cancel it at the tax authority or your provider, then confirm it here.' : 'Cancellation requested (simulated)')
+  },
+  async callOffECancel(d, _, user) { await set('proforma', d, user, { eStatus: d.eBefore, eBefore: null, eCancelReason: null }, 'Cancellation of the e-invoice called off'); return say('Cancellation called off. The e-invoice stays valid.') },
+  async confirmECancel(d, _, user) { unpaid(d); await set('proforma', d, user, { state: 'Cancel', eStatus: 'Cancelled', eCode: null }, `E-invoice and invoice cancelled: ${d.eCancelReason}`); await release('proforma', d, user); return say('Invoice cancelled, charges released') },
+}
 const taxAnswer = (id, r, user, c, at) => keep('proforma', id, { eStatus: r.real === false ? 'Accepted (simulated)' : r.state, eRef: r.state === 'Rejected' ? null : r.ref || null, eCode: r.state === 'Rejected' ? null : r.code || null, ...(at ? { eSentOn: at } : {}) }, user, `E-invoice for ${c}: ${r.real === false ? 'submitted (simulated)' : r.answer}`)
 // Everything an authority or a provider asks for, with the tax rate and service code of every line.
 async function eDetails(d, co, org, c, base) {
@@ -362,7 +373,7 @@ const org = {
   },
   async anonymise(d, _, user) {
     if (user.role !== 'Administrator') throw new Fail('Only an administrator can erase personal data', 403); const name = `Erased contact ${d._id}`, clear = Object.fromEntries(['address', 'city', 'email', 'phone', 'mobile', 'fax', 'website', 'contactPerson', 'jobPosition', 'registrationNo', 'uen', 'vat', 'notes', 'personTitle'].map(f => [f, null]))
-    await update('org', d._id, { ...clear, name, addresses: [], banks: [] }, null, { internal: true, note: 'Personal data erased' }); await db.collection('chatter').deleteMany({ model: 'org', id: d._id }); await db.collection('files').deleteMany({ model: 'org', id: d._id })
+    await update('org', d._id, { ...clear, name, addresses: [], banks: [] }, null, { internal: true, note: 'Personal data erased' }); await col('savedMethod').deleteMany({ 'org.id': d._id }); await db.collection('chatter').deleteMany({ model: 'org', id: d._id }); await db.collection('files').deleteMany({ model: 'org', id: d._id })
     for (const m of Object.values(MODELS)) if (!['proforma', 'bill', 'payment', 'journalEntry'].includes(m.key)) for (const f of Object.values(m.fields)) if (f.type === 'rel' && f.opt === 'org') await col(m.key).updateMany({ [f.key + '.id']: d._id }, { $set: { [f.key + '.name']: name, ...(m.fields[f.key + 'Address'] ? { [f.key + 'Address']: null } : {}), ...(f.key === 'customer' && m.fields.contactPerson ? { contactPerson: null, email: null, telephone: null, mobile: null } : {}) } })
     await audit('Personal data erased', name, user.name); return say('Personal data erased. Invoices, bills and payments keep the name because tax law requires them.')
   },
@@ -371,7 +382,7 @@ const org = {
 // ---------- integration ----------
 const reminder = r => ({ reminders: num(r.reminders) + 1, lastReminder: today() })
 export const MORE = {
-  house, master, job, payment, journalEntry, interBranch, cass, trip: tripActions, org, bill, proforma: { eInvoice },
+  house, master, job, payment, journalEntry, interBranch, cass, trip: tripActions, org, bill, proforma: { eInvoice, ...eCancel },
   storage: { async releaseStock(d, p, user) { const on = p.releasedOn || today(); if (on < d.date) throw new Fail('The release date cannot be before the date it was received'); await set('storage', d, user, { state: 'Released', releasedOn: on, releasedTo: p.releasedTo }, 'Released'); return say('Stock released') } },
   rateRequest: { async remindVendor(r, _, user) { await set('rateRequest', r, user, reminder(r), `Reminder ${num(r.reminders) + 1} sent to ${r.agent?.name} (email simulated)`); return say(`Reminder sent to ${r.agent?.name} (email simulated)`) } },
   ediMessage, connection: { async testLink(d, _, user) { await testLink(d); await audit('Connection tested', d.name, user.name); return say(`${d.name} works`) } },
