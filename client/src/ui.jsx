@@ -38,7 +38,7 @@ export const State = ({ s }) => (s ? <span className={`state ${Object.keys(TONE)
 // ---------- signature: the route strip ----------
 const code = (p, l) => /\((\w+)\)$/.exec(p?.name || l?.name || '')?.[1] || (p?.name || l?.name || '—').slice(0, 5).toUpperCase()
 const place = (p, l) => (p?.name || l?.name || 'Not set').replace(/ \(\w+\)$/, '')
-const STEP = { Created: 0, Draft: 0, Open: 0.1, Requested: 0.05, Booked: 0.14, 'Ext.Booked': 0.25, Confirmed: 0.22, 'HBL Generated': 0.32, 'HAWB Generated': 0.32, 'HLR Generated': 0.32, 'In Transit': 0.62, Arrived: 1, Completed: 1, 'Job Close': 1, Accepted: 1 }
+const STEP = { Created: 0, Draft: 0, Open: 0.1, Requested: 0.05, Booked: 0.14, 'Ext.Booked': 0.25, Confirmed: 0.22, 'HBL Generated': 0.32, 'HAWB Generated': 0.32, 'HLR Generated': 0.32, 'Nomination Generated': 0.32, 'In Transit': 0.62, Arrived: 1, Completed: 1, 'Job Close': 1, Accepted: 1 }
 export function Route({ d, big }) {
   const at = STEP[d.state] ?? 0, off = ['Cancelled', 'Rejected', 'Expired'].includes(d.state)
   return <div className={`route ${big ? 'big' : ''} ${off ? 'off' : ''}`} role="img" aria-label={`${place(d.originPort, d.origin)} to ${place(d.destinationPort, d.destination)}, ${d.state}`}>

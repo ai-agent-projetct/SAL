@@ -109,6 +109,10 @@ The number in brackets is the feature number in the proposal document.
 - Quote status bar: the vendor rate and renegotiation statuses show only when the quote is in one of them. Share gives the portal address of a quote that was sent. Customer Preview opens the quotation the customer receives.
 - Target vs Actual starts with Current Month, which uses the monthly target lines. Without it, each target counts over its whole period.
 - Sales Agent Report: one line per quote under each agent, or Totals per agent. Quote Analysis by Status groups by quote unless another grouping is chosen.
+- Operations lists: house shipments, master shipments and service jobs open as boards with empty columns folded. Cards name the customer, shipper and consignee. Lists show few columns; Choose columns adds the rest. The status order is Created, Cancelled, Completed, Job Close.
+- Search in Operations: Everything, Invoices, House Shipments, Container Numbers and the MBL number also find records through their linked invoices, houses, containers and master.
+- Rail shipments carry a House LR Number, use the status HLR Generated and have pickup and delivery details. Nomination Generated follows Confirmed on shipments with a nomination number.
+- Carrier bookings: the booking details are on the master shipment, tab Ext. Carrier Bookings. The Carrier Bookings list holds the requests sent to carriers.
 - Bill, Fetch Invoice: choose a customer invoice on a draft bill without lines. Its lines, currency and job are copied to the bill.
 - E-invoice cancellation: Request EDI Cancellation needs a reason and an invoice without payments. Call Off EDI Cancellation keeps the invoice. Confirm EDI Cancellation cancels the invoice and releases its charges. Portlane does not send the cancellation to the authority; for a registered invoice it is made there first.
 - Saved payment methods: a customer can keep the dummy card or dummy bank transfer for the next payment and remove it again. This needs an active payment acquirer with Allow Saving Payment Methods. No card details exist or are stored.

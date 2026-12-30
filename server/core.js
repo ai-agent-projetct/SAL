@@ -179,7 +179,8 @@ async function compute(k, d, old) {
   if (k === 'sellTariff' || k === 'buyTariff') d.activeCharges = (d.charges || []).filter(c => c.active !== false).length
   if (k === 'house' || k === 'master') {
     d.teu = total(d.containers, c => num(c.count ?? 1) * num(c.teu)); d.truckCount = (d.trucks || []).length
-    if (k === 'house') { d.containerCount = total(d.containers, c => c.count ?? 1); d.lastMilestone = (d.milestones || []).filter(m => m.adt).sort((a, b) => a.adt.localeCompare(b.adt)).at(-1)?.event ?? null }
+    d.containerCount = total(d.containers, c => c.count ?? 1); if (k === 'master') d.baseCurrency = 'USD' // all amounts are kept in USD
+    if (k === 'house') { d.lastMilestone = (d.milestones || []).filter(m => m.adt).sort((a, b) => a.adt.localeCompare(b.adt)).at(-1)?.event ?? null }
     if (d.autoWeight) {
       const all = d.containers?.length && ['FCL', 'FTL', 'ULD'].includes(d.cargoType) ? d.containers : d.packages || []
       if (!all.length && ['containers', 'packages'].some(x => old?.[x]?.length)) d.packs = d.grossWeight = d.volume = 0 // the lines were cleared, so their totals go too
@@ -372,15 +373,27 @@ const path = (f, key) => (f.type === 'rel' ? key + '.name' : key)
 export const anywhere = (m, q) => ({ $or: ['ref', 'state', ...Object.values(m.fields).filter(f => ['text', 'area', 'email', 'rel', 'sel', 'tags'].includes(f.type)).map(f => path(f, f.key))].map(p => ({ [p]: { $regex: esc(q), $options: 'i' } })) })
 export function condition(m, { field, op, value }) {
   const f = Object.hasOwn(m.fields, field) || Object.hasOwn(SYSTEM, field) ? fieldOf(m, field) : null
-  if (!f || !Object.hasOwn(OPS, op)) throw new Fail('Unknown filter')
+  if (!f || f.seek || !Object.hasOwn(OPS, op)) throw new Fail('Unknown filter')
   if (op === 'has' && ['sel', 'radio'].includes(f.type)) { const w = String(value ?? '').toLowerCase(); return { [field]: { $in: listEntries(f.opt).filter(([c, l]) => `[${c}] ${l}`.toLowerCase().includes(w)).map(e => e[0]) } } } // finds the word on the screen, not only the code
   const v = ['num', 'money'].includes(f.type) ? Number(value) : f.type === 'bool' ? value === true || value === 'true' : String(value ?? '')
   return { [path(f, field)]: OPS[op](v) }
 }
 // The shipment, service job and files of a quote are kept on those records, so a search by them looks there.
-export async function linkedTo({ field, op = 'has', value }) {
+async function linkedTo({ field, op = 'has', value }) {
   const [k, f] = field === 'houseBl' ? ['house', 'hblNo'] : ['job', 'ref'], got = await col(k).find({ $and: [{ quote: { $ne: null } }, { [f]: condition(MODELS.house, { field: 'hblNo', op, value }).hblNo }] }, { projection: { quote: 1 } }).toArray()
   return { _id: { $in: got.map(x => x.quote.id) } }
+}
+// A search that may look beyond the record: everywhere, its containers, or the records linked to it.
+const wide = (m, c) => SYSTEM[c?.field]?.seek || (m.key === 'quote' && ['houseBl', 'jobNo'].includes(c?.field)) || (m.key === 'house' && c?.field === 'masterNo')
+export async function facet(m, { field, op = 'has', value }) {
+  const like = () => condition(MODELS.house, { field: 'hblNo', op, value }).hblNo, any = (...fs) => ({ $or: fs.map(f => ({ [f]: like() })) })
+  if (field === '*') return anywhere(m, String(value ?? ''))
+  if (m.key === 'master' && field === 'containers.number') return { [field]: like() }
+  if (m.key === 'quote' && ['houseBl', 'jobNo'].includes(field)) return linkedTo({ field, op, value })
+  if (m.key === 'house' && field === 'masterNo') { const ids = await col('master').distinct('_id', { mbl: like() }); return { $or: [...any('masterNo', 'mblRef', 'mawbRef').$or, { 'master.id': { $in: ids } }] } } // most shipments have it on their master
+  if (m.key === 'master' && field === 'houses') { const h = await col('house').find({ $and: [{ master: { $ne: null } }, any('ref', 'hblNo', 'hawbNo')] }, { projection: { master: 1 } }).toArray(); return { _id: { $in: h.map(x => x.master.id) } } }
+  if (['house', 'job'].includes(m.key) && field === 'invoices') { const p = await col('proforma').find({ $and: [{ [m.key]: { $ne: null } }, any('ref', 'invoiceNo')] }, { projection: { [m.key]: 1 } }).toArray(); return { _id: { $in: p.map(x => x[m.key].id) } } }
+  return condition(m, { field, op, value })
 }
 async function addLinks(rows, user) {
   const ids = rows.map(r => r._id), of = k => col(k).find(buildQuery(MODELS[k], {}, user, { 'quote.id': { $in: ids } }), { projection: { ref: 1, hblNo: 1, quote: 1 } }).toArray()
@@ -405,9 +418,9 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
   return and.length ? { $and: and } : {}
 }
 export async function search(k, opt, user, extra) {
-  const linked = c => k === 'quote' && ['houseBl', 'jobNo'].includes(c?.field)
-  if (opt.custom?.some(linked)) { extra = { $and: [...(extra ? [extra] : []), ...await Promise.all(opt.custom.filter(linked).map(linkedTo))] }; opt = { ...opt, custom: opt.custom.filter(c => !linked(c)) } }
-  const m = model(k), where = buildQuery(m, opt, user, extra), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
+  const m = model(k), far = c => wide(m, c)
+  if (opt.custom?.some(far)) { extra = { $and: [...(extra ? [extra] : []), ...await Promise.all(opt.custom.filter(far).map(c => facet(m, c)))] }; opt = { ...opt, custom: opt.custom.filter(c => !far(c)) } }
+  const where = buildQuery(m, opt, user, extra), limit = Math.min(num(opt.limit) || 40, 5000), skip = Math.max(0, num(opt.skip))
   const sf = opt.sort && fieldOf(m, opt.sort.field), sort = sf ? { [path(sf, opt.sort.field)]: opt.sort.dir === -1 ? -1 : 1, _id: -1 } : m.simple ? { ...(m.fields.sequence && { sequence: 1 }), name: 1 } : { _id: -1 }
   const proj = { projection: { pass: 0, keyHash: 0, secret: 0, ...Object.fromEntries(Object.values(m.fields).filter(f => f.type === 'image').map(f => [f.key, 0])) } }, find = (w, n, s = 0) => col(k).find(w, proj).sort(sort).skip(s).limit(n).toArray()
   if (opt.groupBy) {

@@ -8,7 +8,13 @@ import { addDays, addMonths, create, link, refreshFin, syncLists, today, update 
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
 export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
-export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth() }
+export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth() }
+async function sixth() { // list columns of master shipments, and the lorry receipt number that rail shipments use
+  if (await db.collection('meta').findOne({ _id: 'topup-6' })) return
+  for (const m of await col('master').find({ baseCurrency: null }).toArray()) await col('master').updateOne({ _id: m._id }, { $set: { baseCurrency: 'USD', truckCount: m.trucks?.length || 0, containerCount: (m.containers || []).reduce((n, c) => n + (+(c.count ?? 1) || 0), 0) } })
+  await col('house').updateMany({ transportMode: 'RAIL', lrNo: null, hblNo: { $ne: null } }, [{ $set: { lrNo: '$hblNo' } }]); await col('house').updateMany({ transportMode: 'RAIL', state: 'HBL Generated' }, { $set: { state: 'HLR Generated' } })
+  await db.collection('meta').updateOne({ _id: 'topup-6' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
 async function fifth() { // the first account number of each type
   if (await db.collection('meta').findOne({ _id: 'topup-5' })) return
   if (!await col('accountSequence').countDocuments({}, { limit: 1 })) for (const [accType, code] of [['Bank', '1000'], ['Receivable', '1100'], ['Tax', '1200'], ['Asset', '1300'], ['Payable', '2000'], ['Liability', '2200'], ['Equity', '3000'], ['Income', '4000'], ['Cost of Revenue', '5000'], ['Expense', '6000']]) await create('accountSequence', { name: `${accType} accounts`, code, accType }, { name: 'Portlane setup' }, { internal: true, quiet: true, bulk: true })

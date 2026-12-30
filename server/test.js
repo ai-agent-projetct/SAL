@@ -131,6 +131,14 @@ await ok('statuses follow the mode and extra rights', async () => {
   const lead = { ...ops, rights: ['Skip status steps', 'Close with open billing'] }; await assert.rejects(act('house', h, 'changeStatus', { state: 'Job Close' }, lead), /reason/); await act('house', h, 'changeStatus', { state: 'Job Close', reason: 'Test job' }, lead); assert.equal((await get('house', h._id)).closedOn, today())
   await assert.rejects(act('house', h, 'changeStatus', { state: 'Completed', reason: 'x' }, ops), /closed/); await act('house', h, 'changeStatus', { state: 'Completed', reason: 'x' }, { ...lead, rights: [...lead.rights, 'Reopen closed jobs'] })
 })
+await ok('shipment lists search linked numbers and rail uses the lorry receipt', async () => {
+  const m = await create('master', { transportMode: 'SEA', mbl: 'MBLFIND77', containers: [{ number: 'TSTU2000029', count: 3 }], trucks: [{ truckNumber: 'T-1' }] }, ops), h = await create('house', { transportMode: 'SEA', master: m._id, hblNo: 'HBLFIND77' }, ops), ids = async (k, field, value) => (await search(k, { custom: [{ field, op: 'has', value }] }, ops)).rows.map(r => r._id)
+  assert.deepEqual([m.containerCount, m.truckCount, m.baseCurrency], [3, 1, 'USD'])
+  for (const [k, field, value, id] of [['house', '*', 'hblfind77', h._id], ['house', 'masterNo', 'mblfind77', h._id], ['master', 'houses', 'hblfind77', m._id], ['master', 'containers.number', 'tstu2000029', m._id]]) assert.deepEqual(await ids(k, field, value), [id], field)
+  for (const k of ['house', 'job']) { const p = await col('proforma').findOne({ [k]: { $ne: null } }); assert.deepEqual(await ids(k, 'invoices', p.ref), [p[k].id]) }
+  await assert.rejects(ids('house', 'houses', 'x'), /Unknown filter/)
+  const r = await create('house', { transportMode: 'RAIL', lrNo: 'LR-77' }, ops); assert.equal(r.hblNo, 'LR-77'); for (const state of ['Booked', 'Confirmed']) await act('house', r, 'changeStatus', { state }, ops); await assert.rejects(act('house', r, 'changeStatus', { state: 'HBL Generated' }), /does not apply/); await act('house', r, 'changeStatus', { state: 'HLR Generated' }, ops)
+})
 await ok('prospect to opportunity to vendor rates', async () => {
   const p = await create('prospect', { name: 'Fig Fair', email: 'fig@example.com' }, sales), l = await get('lead', idOf(await act('prospect', p, 'createLead'))); assert.equal(l.prospect.id, p._id)
   const o = await create('opportunity', { customer: l.customer.id, transportMode: 'SEA', packages: [{ count: 3, weight: 10, volume: 1 }] }, sales), v = await col('org').findOne({ partyTypes: 'Vendor' }); assert.equal(o.packages[0].totalWeight, 30)

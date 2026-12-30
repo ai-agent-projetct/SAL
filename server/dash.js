@@ -2,7 +2,7 @@
 // so the list behind View always holds exactly what the row counted.
 import { col, nextId } from './db.js'
 import { DASHBOARDS, MODELS, listLabel } from '../shared/schema.js'
-import { Fail, anywhere, buildQuery, condition, linkedTo, num, round, today, tokens } from './core.js'
+import { Fail, buildQuery, condition, facet, num, round, today, tokens } from './core.js'
 
 const NA = 'Not Available', NONE = { $in: [null, ''] }, sum = (a, f) => round(a.reduce((s, d) => s + num(f(d)), 0))
 const LIVE = { is: d => d.state !== 'Cancelled', where: { state: { $ne: 'Cancelled' } } }, EVERY = { is: () => true, where: {} }
@@ -81,13 +81,6 @@ const iso = (y, m) => new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10)
 export function periods(codes) {
   const years = codes.filter(c => /^y\d{4}$/.test(c)).map(c => +c.slice(1)), parts = codes.filter(c => /^(m([1-9]|1[0-2])|q[1-4])$/.test(c)); if (!years.length || years.length + parts.length !== codes.length) throw new Fail('Unknown filter')
   return years.flatMap(y => (parts.length ? parts.map(p => { const n = +p.slice(1), m = p[0] === 'm' ? n - 1 : n * 3 - 3; return [iso(y, m), iso(y, m + (p[0] === 'm' ? 1 : 3))] }) : [[iso(y, 0), iso(y, 12)]]))
-}
-async function facet(m, { field, op = 'has', value }) {
-  if (field === '*') return anywhere(m, String(value ?? ''))
-  if (m.key === 'master' && field === 'containers.number') return { [field]: condition(m, { field: 'mbl', op, value }).mbl }
-  if (m.key === 'quote' && ['houseBl', 'jobNo'].includes(field)) return linkedTo({ field, op, value })
-  if (m.key === 'master' && field === 'houses') { const h = await col('house').find({ $and: [{ master: { $ne: null } }, { $or: ['ref', 'hblNo', 'hawbNo'].map(f => ({ [f]: condition(MODELS.house, { field: 'hblNo', op, value }).hblNo })) }] }, { projection: { master: 1 } }).toArray(); return { _id: { $in: h.map(x => x.master.id) } } }
-  return condition(m, { field, op, value })
 }
 // Filters of one group are joined with "or", the groups with "and".
 export async function searchWhere(name, s = {}, user) {
