@@ -259,5 +259,28 @@ await ok('schedules: names, times, details of the carrier, source of the data', 
   await importRows('air', [{ flightNumber: 'ZZ9', etd: '2099-01-01 09:15' }], admin); const f = await col('air').findOne({ flightNumber: 'ZZ9' }); assert.deepEqual([f.source, f.name, f.etd], ['Imported', '[ZZ9]', '2099-01-01T09:15'])
   const h = await create('house', { customer: org._id, transportMode: 'SEA', originPort: a._id, destinationPort: b._id, etd: '2099-02-01' }, admin); await act('house', h, 'fetchLegs'); const got = await get('house', h._id); assert.deepEqual([got.etd, got.eta], ['2099-03-01', '2099-03-11'])
 })
+await ok('allowed companies: only those records, also through charges, and no reports', async () => {
+  const [a, b] = await col('company').find().sort({ _id: 1 }).limit(2).toArray(), base = { name: 'Two', email: 'two@portlane.example.com', role: 'Operations', active: true }
+  await assert.rejects(create('user', { ...base, companies: [a._id], company: b._id }, admin), /one of the allowed/)
+  const u = await create('user', { ...base, companies: [a._id] }, { ...admin, company: { id: b._id, name: b.name } }); assert.equal(u.company.id, a._id)
+  const ours = await create('house', { transportMode: 'SEA', company: a._id }, admin), theirs = await create('house', { transportMode: 'SEA', company: b._id }, admin)
+  const me = await applyGroups({ ...u }), charge = async h => { const c = await col('charge').findOne({ 'house.id': { $exists: true } }); return (await col('charge').insertOne({ ...c, _id: 9e6 + h._id, house: { id: h._id, name: h.ref } })).insertedId }
+  assert.ok(limited(me)); await guardRecord(me, 'house', ours._id); await assert.rejects(guardRecord(me, 'house', theirs._id), /does not exist/)
+  const [c1, c2] = [await charge(ours), await charge(theirs)]; await guardRecord(me, 'charge', c1); await assert.rejects(guardRecord(me, 'charge', c2), /does not exist/)
+  assert.ok((await search('house', { limit: 5000 }, me)).rows.every(h => !h.company || h.company.id === a._id)); assert.deepEqual((await search('company', {}, me)).rows.map(c => c._id), [a._id])
+  await assert.rejects(create('house', { transportMode: 'SEA', company: b._id }, me), /do not work for/); await assert.rejects(update('house', ours._id, { company: b._id }, me), /do not work for/)
+  await col('charge').deleteMany({ _id: { $in: [c1, c2] } }); assert.equal((await applyGroups({ ...u, companies: [] })).only, undefined); assert.equal((await applyGroups({ ...admin, companies: [{ id: a._id }] })).only, undefined)
+})
+await ok('approver of a user, tariff file with charges, counted columns, labels', async () => {
+  const [x, boss] = await col('user').find({ role: 'Sales' }).toArray().then(async l => [l[0], await col('user').findOne({ role: 'Administrator' })])
+  await update('user', boss._id, { approvalAuthority: false }, admin); await assert.rejects(update('user', x._id, { approver: boss._id }, admin), /not marked as an approval/)
+  await update('user', boss._id, { approvalAuthority: true }, admin); const u = await update('user', x._id, { approver: boss._id }, admin)
+  const org = await col('org').findOne({ partyTypes: 'Customer' }), cm = await col('chargeMaster').find().limit(2).toArray(), q = await create('quote', { customer: org._id, exRate: 1, charges: [{ include: true, charge: cm[0]._id, units: 1, sell: 2, buy: 1 }] }, admin)
+  await runAction('quote', q._id, 'sendForApproval', {}, u); assert.equal((await get('quote', q._id)).approver.id, boss._id)
+  const row = (name, c, rate) => ({ name, transportMode: 'SEA', 'charges.charge': c, 'charges.rate': rate }), r = await importRows('sellTariff', [row('T1', cm[0].name, '10'), row('', cm[1].name, '20'), row('T2', cm[0].name, '30'), row('T3', cm[0].name, '1'), row('T3', 'No such charge', '1')], admin)
+  assert.equal(r.created, 2); assert.deepEqual(r.errors.map(e => e.slice(0, 5)), ['Row 4', 'Row 5']); const t = await col('sellTariff').findOne({ name: 'T1' }); assert.deepEqual([t.charges.map(c => c.rate), t.activeCharges], [[10, 20], 2])
+  const p = await create('hsCode', { name: 'Parent', code: 'P1' }, admin); await create('hsCode', { name: 'Child', code: 'P1.1', parent: p._id }, admin); assert.equal((await search('hsCode', { q: 'P1', named: ['Main Category'] }, admin)).rows.find(h => h._id === p._id).counted, 1)
+  assert.equal(model('location').fields.code.label, 'LOC Code'); assert.ok(model('language').filters.some(f => f[0] === 'Archived'))
+})
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

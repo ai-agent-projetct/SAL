@@ -265,20 +265,21 @@ async function makeRef(m, d) {
 // ---------- records ----------
 export const chat = (k, id, user, type, text, extra = {}) => db.collection('chatter').insertOne({ model: k, id, type, text, user: user?.name || 'System', at: new Date().toISOString(), ...extra })
 
+const inCompany = (m, user, d, old) => { if (user?.only && m.fields.company && d.company && d.company.id !== old?.company?.id && !user.only.includes(d.company.id)) throw new Fail(`You do not work for ${d.company.name}`, 403) }
 export async function create(k, body, user, { internal = false, quiet = false, bulk = false } = {}) {
   const m = model(k), d = clean(m, body, internal)
   await resolveRels(m, d)
   for (const [f, v] of Object.entries(defaultsFor(m))) d[f] ??= v
   if (m.states) d.state = internal && m.states.includes(body.state) ? body.state : m.initial || m.states[0]
   if (m.dateField && m.dateField === 'date') d.date ||= today()
-  if (m.fields.company && !d.company && user?.company && k !== 'connection') d.company = user.company // a connection without a company serves all of them
+  if (m.fields.company && !d.company && user?.company && k !== 'connection' && !d.companies?.length) d.company = user.company // a connection without a company serves all of them, and a user starts in an allowed one
   for (const f of ['salesAgent', 'responsible', 'raisedBy', 'assignedTo']) if (m.fields[f] && !d[f] && user?._id && !user.api && !PORTAL_ROLES.includes(user.role)) d[f] = { id: user._id, name: user.name }
   for (const f of Object.values(m.fields)) if (f.type === 'radio' && !d[f.key]) d[f.key] = listEntries(f.opt)[0][0]
   if (k === 'charge') await guardCharge(null, d)
   if (k === 'bill') d.moveType = internal && body.moveType || 'Bill'
   if (k === 'proforma') d.moveType = internal && body.moveType || 'Pro Forma'
   if (k === 'user') await userRules(d, null)
-  checkRequired(m, d); if (!internal) await checkTyped(k, d)
+  checkRequired(m, d); if (!internal) { inCompany(m, user, d); await checkTyped(k, d) }
   d._id = await nextId('id:' + k); d.rev = 1; d.createdAt = body.createdAt && internal ? body.createdAt : now()
   d.followers = user ? [user.name] : []
   for (const f of prepare) await f(k, d, user)
@@ -299,7 +300,7 @@ export async function update(k, id, body, user, { internal = false, note } = {})
   if (internal) for (const key of ['state', 'fin', 'houseCount']) if (key in body) d[key] = body[key]
   if (k === 'charge') await guardCharge(internal ? null : old, d)
   if (k === 'user') await userRules(d, old)
-  checkRequired(m, d); if (!internal) await checkTyped(k, d, old); await compute(k, d, old); await guardLock(k, d, old)
+  checkRequired(m, d); if (!internal) { inCompany(m, user, d, old); await checkTyped(k, d, old) } await compute(k, d, old); await guardLock(k, d, old)
   d.rev = old.rev + 1; d.updatedAt = now()
   const r = await col(k).replaceOne({ _id: old._id, rev: old.rev }, d)
   if (!r.matchedCount) throw new Fail('Someone else changed this record. Reload it, then make your change again.', 409)
@@ -339,6 +340,8 @@ async function userRules(d, old) {
   d.email = d.email?.toLowerCase()
   if (await col('user').findOne({ email: d.email, _id: { $ne: old?._id ?? -1 } })) throw new Fail('Another user already has this email')
   if (PORTAL_ROLES.includes(d.role)) { if (!d.org) throw new Fail(`Choose the ${d.role.toLowerCase()} this portal account belongs to`); d.rights = [] } else d.org = null
+  if (d.companies?.length) { d.company ||= d.companies[0]; if (!d.companies.some(c => c.id === d.company.id)) throw new Fail('The default company must be one of the allowed companies') }
+  if (d.approver && d.approver.id !== old?.approver?.id && !(await col('user').findOne({ _id: d.approver.id }))?.approvalAuthority) throw new Fail(`${d.approver.name} is not marked as an approval authority`)
   if (d.password) { if (d.password.length < 8 || !/[a-z]/i.test(d.password) || !/\d/.test(d.password)) throw new Fail('Use at least 8 characters for the password, with letters and numbers'); d.passwordOn = today(); d.pass = hash(d.password); if (old) await Promise.all(['sessions', 'resets'].map(c => db.collection(c).deleteMany({ user: old._id }))) }
   delete d.password
   if (old?.role === 'Administrator' && old.active && (d.role !== 'Administrator' || !d.active) && await col('user').countDocuments({ role: 'Administrator', active: true }) < 2) throw new Fail('Keep at least one active administrator')
@@ -423,7 +426,8 @@ async function addLinks(rows, user) {
   const [h, j, files] = await Promise.all([of('house'), of('job'), db.collection('files').distinct('id', { model: 'quote', id: { $in: ids } })]), names = (ds, id, f) => ds.filter(d => d.quote.id === id).map(d => d[f]).filter(Boolean).join(', ')
   for (const r of rows) Object.assign(r, { houseBl: names(h, r._id, 'hblNo'), jobNo: names(j, r._id, 'ref'), hasDocs: files.includes(r._id) ? 'Yes' : 'No' })
 }
-async function addNext(m, rows) { // the first open activity of each row
+async function addNext(m, rows) { // the first open activity of each row, and the number of records that belong to it
+  if (m.counted) { const [, k, by] = m.counted, n = new Map((await col(k).aggregate([{ $match: { [by + '.id']: { $in: rows.map(r => r._id) } } }, { $group: { _id: `$${by}.id`, n: { $sum: 1 } } }]).toArray()).map(x => [x._id, x.n])); for (const r of rows) r.counted = n.get(r._id) || 0 }
   if (!m.views?.includes('activity')) return
   const next = new Map(); for (const a of await col('activity').find({ docModel: m.key, docId: { $in: rows.map(r => r._id) }, state: 'Open' }).sort({ dueDate: -1 }).toArray()) next.set(a.docId, a)
   for (const r of rows) { const a = next.get(r._id); if (a) r.nextActivity = [a.dueDate, a.name].filter(Boolean).join(' ') }
@@ -437,6 +441,11 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
   and.push(...custom.map(c => condition(m, c)))
   if (user?.access?.[m.key]?.read === false) and.push({ _id: -1 })
   if (user?.rules?.[m.key]) and.push({ $or: user.rules[m.key].map(rs => ({ $and: rs.map(r => condition(m, { ...r, value: r.value === '$me' ? user.name : r.value })) })) }) // each group shows its own part
+  if (user?.only) {
+    if (m.key === 'company') and.push({ _id: { $in: user.only } }); else if (m.fields.company) and.push({ 'company.id': { $in: [...user.only, null] } })
+    else for (const f of Object.values(m.fields)) if (f.type === 'rel' && user.outside[f.opt]?.length) and.push({ [f.key + '.id']: { $nin: user.outside[f.opt] } })
+    if (m.key === 'activity') and.push(...Object.entries(user.outside).map(([docModel, l]) => ({ $nor: [{ docModel, docId: { $in: l } }] })))
+  }
   for (const [k, v] of Object.entries(domain)) {
     const base = k.replace(/\.id$/, ''), [line, c] = base.split('.'), f = fieldOf(m, base) || (m.lines[line]?.cols || []).find(x => x.key === c)
     if (!f || v === Object(v)) throw new Fail('Unknown filter')

@@ -273,7 +273,7 @@ const BASIC = {
     },
     async sendForApproval(q, _, user) {
       if (!q.customer) throw new Fail('Set the customer first'); if (!q.charges?.length) throw new Fail('Add at least one charge first')
-      await set('quote', q, user, { state: 'To Approve' }, 'Sent for approval'); return { message: `Sent to ${q.approver?.name || 'an administrator'} for approval` }
+      const who = q.approver || user?.approver; await set('quote', q, user, { state: 'To Approve', approver: who }, 'Sent for approval'); return { message: `Sent to ${who?.name || 'an administrator'} for approval` }
     },
     async approve(q, _, user) { approver(q, user); await set('quote', q, user, { state: 'Approved', rejectReason: null }, 'Approved'); return { message: 'Quote approved' } },
     async reject(q, { reason }, user) { approver(q, user); if (!reason) throw new Fail('Give a reason'); await set('quote', q, user, { state: 'Rejected', rejectReason: reason }, `Rejected: ${reason}`); return { message: 'Quote rejected' } },
@@ -424,8 +424,10 @@ export async function release(k, d, user) { for (const c of await col('charge').
 // Values arrive as text: linked records are matched by name, code or reference.
 export async function findRel(f, v) { const hit = await col(f.opt).findOne({ $or: [{ name: v }, { code: v }, { ref: v }, { display: v }] }); if (!hit) throw new Fail(`${f.label} "${v}" not found`); return link(hit) }
 export async function importRows(k, rows, user, made = () => {}) { // made gets every new record
-  const m = MODELS[k], errors = [], records = []; let created = 0, updated = 0
-  for (const [i, r] of rows.entries()) {
+  const m = MODELS[k], errors = [], records = [], table = m.lines[m.importLines], put = []; let created = 0, updated = 0
+  // With a table, such as the charges of a tariff, rows below each other with the same name, or no name, make one record.
+  for (const [i, r] of rows.entries()) { const last = put.at(-1); if (table && last && (!r.name || r.name === last.r.name)) { last.at.push(i); last.all.push(r) } else put.push({ r, at: [i], all: [r] }) }
+  for (const { r, at, all } of put) {
     try {
       const body = k === 'sailing' || k === 'air' ? { source: 'Imported' } : {}
       for (const [key, v] of Object.entries(r)) {
@@ -433,11 +435,12 @@ export async function importRows(k, rows, user, made = () => {}) { // made gets 
         if (f.type !== 'rel') { body[key] = v; continue }
         body[key] = await findRel(f, v)
       }
+      if (table) { body[table.key] = []; for (const x of all) { const line = {}; for (const c of table.cols) { const v = x[`${table.key}.${c.key}`]; if (v === '' || v === undefined || v === null) continue; if (c.type === 'rel') line[c.key] = await findRel(c, v); else if (c.type === 'rels') { line[c.key] = []; for (const y of String(v).split(/[,;|]/).map(y => y.trim()).filter(Boolean)) line[c.key].push(await findRel(c, y)) } else line[c.key] = v } if (Object.keys(line).length) body[table.key].push(line) } }
       if (r.ref && m.prefix) { // a Reference column updates that record instead of adding one
         const d = await col(k).findOne({ ref: r.ref }); if (!d) throw new Fail(`Reference "${r.ref}" not found`); await guardRecord(user || {}, k, d._id)
         await update(k, d._id, body, user, { note: 'Bulk update from Excel' }); updated++; records.push(r.ref)
       } else { made(await create(k, body, user)); created++ }
-    } catch (e) { if (!e.status) throw e; errors.push(`Row ${i + 1}: ${e.message}`) }
+    } catch (e) { if (!e.status) throw e; for (const i of at) errors.push(`Row ${i + 1}: ${e.message}`) }
   }
   return { created, updated, errors, records }
 }
