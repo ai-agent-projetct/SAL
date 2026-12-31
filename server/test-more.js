@@ -283,4 +283,29 @@ await ok('approver of a user, tariff file with charges, counted columns, labels'
   assert.equal(model('location').fields.code.label, 'LOC Code'); assert.ok(model('language').filters.some(f => f[0] === 'Archived'))
 })
 
+await ok('ETL templates decide the columns and what happens to records that exist', async () => {
+  const t = await create('etlTemplate', { name: 'Goods template', model: 'org', sheetName: 'Partners', operation: 'Force Update', recordKey: 'Email', fields: [{ source: 'Mail', field: 'Email', needed: true }, { source: 'Partner', field: 'name' }, { source: 'Tel', field: 'phone', defaultValue: '100' }] }, admin)
+  await assert.rejects(create('mapping', { name: 'Wrong', model: 'port', template: t._id }, admin), /is for Organizations/)
+  const m = await create('mapping', { name: 'By template', model: 'org', template: t._id }, admin); assert.equal(m.sheetName, 'Partners'); await assert.rejects(act('mapping', m, 'scan', { csv: 'Partner\nX' }), /no column Mail/)
+  const old = await create('org', { name: 'Tpl Old', email: 'tpl@old.example' }, admin), go = async csv => { await act('mapping', m, 'scan', { csv }); const r = await act('mapping', m, 'runImport'); return get('etlRun', +r.open.split('/')[2]) }
+  let run = await go('Mail,Partner\ntpl@old.example,Tpl Renamed\ntpl@new.example,Tpl New'); assert.deepEqual([run.created, run.updated, run.skipped, run.failed], [1, 1, 0, 0]); const now = await get('org', old._id); assert.deepEqual([now.name, now.phone], ['Tpl Renamed', '100'])
+  await create('org', { name: 'Tpl Twin', email: 'tpl@new.example' }, admin); run = await go('Mail,Partner\ntpl@new.example,Which'); assert.deepEqual([run.updated, run.failed], [0, 1]); assert.match(run.errors, /More than one record/)
+  await update('etlTemplate', t._id, { operation: 'Skip Row' }, admin); run = await go('Mail,Partner\ntpl@old.example,No\ntpl@third.example,Tpl Third'); assert.deepEqual([run.created, run.updated, run.skipped], [1, 0, 1]); assert.equal((await get('org', old._id)).name, 'Tpl Renamed')
+  await update('etlTemplate', t._id, { operation: 'Create New' }, admin); await update('mapping', m._id, { skipKnown: true }, admin); run = await go('Mail,Partner\ntpl@old.example,No'); assert.deepEqual([run.created, run.skipped], [0, 1])
+  assert.match((await act('etlTemplate', t, 'downloadTemplate')).download.text, /^\uFEFF?Mail,Partner,Tel/); await act('etlTemplate', t, 'fillFields'); await assert.rejects(act('etlTemplate', t, 'fillFields'), /already/)
+})
+
+await ok('ETL reports: summary, detail and unfolding lines add up to the same totals', async () => {
+  const from = '2020-01-01', to = '2099-12-31'
+  for (const k of ['customerWiseBillingReport', 'salespersonWiseTeusAndProfitabilityReport', 'tradelineWiseCarrierTeusInvoiceReport', 'pendingCarrierInvoiceReport', 'accountingWithoutShipment', 'agedPayable', 'agedReceivable']) {
+    const [a, s, d] = await Promise.all([undefined, 'Summary', 'Detail'].map(reportType => report(k, { from, to: k.startsWith('aged') ? today() : to, reportType }))); assert.deepEqual(s.totals, a.totals, k); assert.deepEqual(d.totals, a.totals, k)
+    assert.ok(s.rows.every(r => !r.level && !r.head)); assert.ok(d.rows.every(r => !r.shut)); assert.equal(d.rows.length, a.rows.length)
+    for (const c of ['count', 'total', 'amount', 'estRev'].filter(c => a.totals?.[c] !== undefined && !k.startsWith('aged'))) near(a.rows.filter(r => r.level === 1).reduce((x, r) => x + (r[c] || 0), 0), a.totals[c], k)
+  }
+  const houses = await col('house').countDocuments({ date: { $gte: from }, state: { $ne: 'Cancelled' } }), docs = await report('shipmentDocumentAnalysis', { from, to }); assert.equal(docs.totals.count, houses); assert.equal(docs.rows.filter(r => r.level === 2).length, houses); assert.ok(docs.totals.bls <= houses)
+  for (const houseBy of ['Transport Mode', 'ETD', 'Created On', 'Status']) assert.equal((await report('consolidatedHouseShipmentReport', { from, to, houseBy })).totals.count, await col('house').countDocuments({ date: { $gte: from } }), houseBy)
+  const one = await report('shipmentAnalysis', { from, to }), two = await report('shipmentAnalysis', { from, to, thenBy: 'Freight product' }); assert.deepEqual(two.totals, one.totals); assert.ok(two.rows.length > one.rows.length); near(one.totals.recMargin, one.totals.recRev - one.totals.recCost)
+  assert.ok(one.saved)
+})
+
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

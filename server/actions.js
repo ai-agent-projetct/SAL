@@ -404,8 +404,10 @@ const BASIC = {
       if (!body.length) throw new Fail('No data rows found below the header row')
       if (body.length > 5000) throw new Fail('Import at most 5000 rows at a time')
       const fields = Object.values(MODELS[d.model].fields), norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '')
-      const old = new Map((d.columns || []).filter(c => c.field).map(c => [c.source, c]))
-      await set('mapping', d, user, { state: 'Scanned', rowCount: body.length, columns: head.map(s => old.get(s) || { source: s, field: fields.find(f => [f.key, f.label].some(x => norm(x) === norm(s)))?.key || '' }) }, `${body.length} rows scanned`)
+      const old = new Map((d.columns || []).filter(c => c.field).map(c => [c.source, c])), plan = d.template ? (await get('etlTemplate', d.template.id)).fields || [] : []
+      const lost = plan.filter(p => p.needed && !head.some(s => norm(s) === norm(p.source || ''))); if (lost.length) throw new Fail(`The file has no column ${lost.map(p => p.source).join(', ')}`)
+      const keyOf = v => fields.find(f => [f.key, f.label].some(x => norm(x) === norm(v || '')))?.key || '', planned = p => p && { source: p.source, field: keyOf(p.field), defaultValue: p.defaultValue }
+      await set('mapping', d, user, { state: 'Scanned', rowCount: body.length, columns: [...head.map(s => old.get(s) || planned(plan.find(p => norm(p.source || '') === norm(s))) || { source: s, field: keyOf(s) }), ...plan.filter(p => p.defaultValue && !head.some(s => norm(s) === norm(p.source || ''))).map(planned)] }, `${body.length} rows scanned`)
       await col('mapping').updateOne({ _id: d._id }, { $set: { data: { head, body } } }); return { message: `${body.length} rows found. Check the column mapping, then run the operation.` }
     },
   },
@@ -423,7 +425,8 @@ export async function release(k, d, user) { for (const c of await col('charge').
 
 // Values arrive as text: linked records are matched by name, code or reference.
 export async function findRel(f, v) { const hit = await col(f.opt).findOne({ $or: [{ name: v }, { code: v }, { ref: v }, { display: v }] }); if (!hit) throw new Fail(`${f.label} "${v}" not found`); return link(hit) }
-export async function importRows(k, rows, user, made = () => {}) { // made gets every new record
+// made gets every new record. known gives the id of the record that a row updates, or null when several records fit.
+export async function importRows(k, rows, user, made = () => {}, known = new Map()) {
   const m = MODELS[k], errors = [], records = [], table = m.lines[m.importLines], put = []; let created = 0, updated = 0
   // With a table, such as the charges of a tariff, rows below each other with the same name, or no name, make one record.
   for (const [i, r] of rows.entries()) { const last = put.at(-1); if (table && last && (!r.name || r.name === last.r.name)) { last.at.push(i); last.all.push(r) } else put.push({ r, at: [i], all: [r] }) }
@@ -439,6 +442,9 @@ export async function importRows(k, rows, user, made = () => {}) { // made gets 
       if (r.ref && m.prefix) { // a Reference column updates that record instead of adding one
         const d = await col(k).findOne({ ref: r.ref }); if (!d) throw new Fail(`Reference "${r.ref}" not found`); await guardRecord(user || {}, k, d._id)
         await update(k, d._id, body, user, { note: 'Bulk update from Excel' }); updated++; records.push(r.ref)
+      } else if (known.has(r)) {
+        const id = known.get(r); if (!id) throw new Fail('More than one record fits this row'); await guardRecord(user || {}, k, id)
+        await update(k, id, body, user, { note: 'Updated by an import' }); updated++
       } else { made(await create(k, body, user)); created++ }
     } catch (e) { if (!e.status) throw e; for (const i of at) errors.push(`Row ${i + 1}: ${e.message}`) }
   }

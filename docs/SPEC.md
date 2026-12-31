@@ -158,3 +158,10 @@ The number in brackets is the feature number in the proposal document.
 `POST` to the address of the connection, as JSON: `version`, `country`, `type` (`invoice` or `credit_note`), `currency`, `originalNumber`, `originalReference`, `number`, `date`, `seller` and `buyer` (`name`, `taxNumber`, `registrationNumber`, `address`, `country`, buyer also `city`), `lines` (`description`, `quantity`, `price`, `amount`, `taxRate`, `serviceCode`), `taxable`, `tax`, `total`.
 
 Expected answer: `status` (`accepted`, `cleared`, `reported` or `pending`; anything else is a refusal), `id`, `reference`, `qr`, and `message` for a refusal. For `pending`, Portlane calls `GET address/id` until the status changes.
+
+## ETL templates and report layouts
+
+- ETL Model Template: a Field Template lists the Excel columns, the field each one fills, a default value and whether the column must be in the file. Fill Field Template adds every field of the model, Download Template File gives an empty file with those columns. A mapping with a template takes its sheet name and columns from it; the template must be for the same model.
+- Operation of the template: Create New adds every row, Force Update changes the record with the same Record Identifier Field (the name when empty) and adds the others, Skip Row leaves existing records alone. A row that fits several records fails. An ETL run counts created, updated, skipped and failed. Revoke Data deletes created records only; it does not undo updates.
+- Report Type on Customer Wise Billing, Salesperson Wise, Tradeline Wise, Pending Carrier Invoice, Accounting Without Shipment and both aged reports: Summary gives totals only, Detail opens every line, empty gives totals that unfold.
+- Consolidated House Shipment Report is grouped, by transport mode at first; with Charge Details its revenue and cost are those of one charge. Shipment Analysis starts by month, has a second level (Then By) and received amounts. Shipment Document Analysis counts, by month and product, shipments with a pending BL (no number, or not yet past Confirmed) and with pending supplier invoices (nothing billed, or a cost without a bill).

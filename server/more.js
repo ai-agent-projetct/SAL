@@ -2,7 +2,7 @@
 import { Binary } from 'mongodb'
 import { toCsv } from '../shared/csv.js'
 import { WORDS } from '../shared/lang.js'
-import { MENUS, MODELS, PRIVATE, canWrite, fieldOf, listLabel, modelNamed } from '../shared/schema.js'
+import { LISTS, MENUS, MODELS, PRIVATE, canWrite, fieldOf, listLabel, modelNamed } from '../shared/schema.js'
 import { inWords } from '../shared/words.js'
 import { guardRecord } from './access.js'
 import { ACTIONS, findRel, importRows } from './actions.js'
@@ -18,6 +18,7 @@ const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]/
 
 // ---------- what new records start with, from Settings ----------
 prepare.push(async (k, d) => {
+  if (k === 'mapping' && d.template) { const t = await get('etlTemplate', d.template.id); if (t.model && t.model !== d.model) throw new Fail(`The model template ${t.name} is for ${LISTS.mapModel[t.model]}`); d.sheetName ||= t.sheetName }
   if (k === 'quote' && !d.expiryDate) { const n = num(await setting('quoteValidDays')); if (n > 0) d.expiryDate = addDays(today(), n) }
   if (['quote', 'proforma', 'bill'].includes(k) && !d.currency) { const c = await setting('companyCurrency'); if (c) d.currency = link(await col('currency').findOne({ $or: [{ code: c }, { name: c }] })) }
 })
@@ -36,14 +37,22 @@ const typed = m => Object.values(m.fields).filter(f => !m.readonly.includes(f.ke
 const rowsOf = (d, { head, body }) => body.map(r => Object.fromEntries((d.columns || []).filter(c => c.field).map(c => {
   const raw = r[head.indexOf(c.source)] || c.defaultValue, f = MODELS[d.model].fields[c.field], hit = raw && (d.values || []).find(v => norm(v.from) === norm(raw) && (!v.field || [c.field, f?.label, c.source].some(x => norm(x) === norm(v.field)))); return [c.field, hit ? hit.to : raw]
 })))
+// What an import does with records that exist: the model template decides, and the mapping's own Skip setting is used without one.
+async function planOf(d, child) {
+  const t = d.template && await col('etlTemplate').findOne({ _id: d.template.id }), m = MODELS[d.model], asked = t?.operation || 'Create New', op = asked === 'Create New' && (d.skipKnown || child) ? 'Skip Row' : asked
+  const f = t?.recordKey ? Object.values(m.fields).find(x => [x.key, x.label].some(y => norm(y) === norm(t.recordKey))) : m.fields.name
+  if (!f && child && !t?.recordKey && !d.skipKnown) return { op: 'Create New' }
+  if (op !== 'Create New' && !f) throw new Fail(`${m.label} has no field "${t?.recordKey || 'Name'}". Check the Record Identifier Field of the model template.`)
+  return { op, key: f?.key, path: f?.type === 'rel' ? f.key + '.name' : f?.key }
+}
 // Everything that would stop one row, field by field, without saving it.
-async function problemsOf(m, row, n, known) {
+async function problemsOf(m, row, n, known, exists) {
   const out = [], add = (field, value, problem) => out.push({ row: n, field, value: value ?? null, problem })
   for (const [key, v] of Object.entries(row)) {
     const f = m.fields[key] || (key === 'ref' && m.prefix ? { key, label: 'Reference', type: 'text' } : null); if (!f) { add(key, v, 'There is no such field'); continue } if (v === '' || v === undefined || v === null) continue
     try { if (f.type !== 'rel') cleanFields([f], { [key]: v }); else { const id = `${f.opt}/${v}`; if (!known.has(id)) known.set(id, await findRel(f, v).then(() => null, e => { if (!e.status) throw e; return e.message })); if (known.get(id)) throw new Fail(known.get(id)) } } catch (e) { if (!e.status) throw e; add(f.label, v, e.message) }
   }
-  if (!row.ref) for (const key of m.required) if (!row[key]) add(m.fields[key].label, null, `${m.fields[key].label} is required`)
+  if (!row.ref && !exists) for (const key of m.required) if (!row[key]) add(m.fields[key].label, null, `${m.fields[key].label} is required`)
   return out
 }
 const scanned = d => { if (!d.data?.body) throw new Fail('Scan a file first'); return d.data }
@@ -56,23 +65,28 @@ async function family(d, child = false, seen = new Set()) {
 async function rowsToRun({ d, child }, data) {
   const m = MODELS[d.model], seen = new Set(); let rows = rowsOf(d, data).map((r, i) => ({ r, n: i + 1 }))
   if (child) rows = rows.filter(({ r }) => { const id = JSON.stringify(r); return m.required.some(k => r[k]) && !seen.has(id) && seen.add(id) })
-  if (child || d.skipKnown) { const have = new Set((await col(d.model).find({ name: { $in: rows.map(x => x.r.name).filter(Boolean) } }, { projection: { name: 1 } }).toArray()).map(x => x.name)); rows = rows.filter(({ r }) => !have.has(r.name)) }
-  return rows
+  const { op, key, path } = await planOf(d, child), known = new Map(), all = rows.length; if (op === 'Create New') return { rows, known, skipped: 0 }
+  // Records by the value of the identifier field, as text; null when two records share it.
+  const want = [...new Set(rows.map(x => x.r[key]).filter(Boolean))], have = new Map()
+  for (const x of await col(d.model).find({ [path]: { $in: want.flatMap(v => [v, ...(Number.isFinite(+v) ? [+v] : [])]) } }, { projection: { [path]: 1 } }).toArray()) { const v = String(x[key]?.name ?? x[key]); have.set(v, have.has(v) ? null : x._id) }
+  if (op === 'Skip Row') rows = rows.filter(({ r }) => !have.has(String(r[key])))
+  else for (const { r } of rows) if (have.has(String(r[key]))) known.set(r, have.get(String(r[key])))
+  return { rows, known, skipped: all - rows.length }
 }
 const mapping = {
   async runImport(d, _, user) {
-    const data = scanned(d), made = [], problems = [], errors = []; let created = 0
+    const data = scanned(d), made = [], problems = [], errors = []; let created = 0, updated = 0, skipped = 0
     for (const x of await family(d)) {
-      const rows = await rowsToRun(x, data), k = x.d.model, r = await importRows(k, rows.map(y => y.r), user, doc => made.push({ k, id: doc._id })), known = new Map(); created += r.created
-      for (const e of r.errors) { const [, i, text] = /^Row (\d+): (.*)$/s.exec(e), { r: row, n } = rows[i - 1], why = await problemsOf(MODELS[k], row, n, known); problems.push(...(why.length ? why : [{ row: n, field: null, value: null, problem: text }]).map(p => ({ ...p, problem: x.child ? `${x.d.name}: ${p.problem}` : p.problem }))); errors.push(`Row ${n}: ${text}`) }
+      const { rows, known: fits, skipped: left } = await rowsToRun(x, data), k = x.d.model, r = await importRows(k, rows.map(y => y.r), user, doc => made.push({ k, id: doc._id }), fits), known = new Map(); created += r.created; updated += r.updated; skipped += left
+      for (const e of r.errors) { const [, i, text] = /^Row (\d+): (.*)$/s.exec(e), { r: row, n } = rows[i - 1], why = await problemsOf(MODELS[k], row, n, known, fits.has(row)); problems.push(...(why.length ? why : [{ row: n, field: null, value: null, problem: text }]).map(p => ({ ...p, problem: x.child ? `${x.d.name}: ${p.problem}` : p.problem }))); errors.push(`Row ${n}: ${text}`) }
     }
-    const run = await create('etlRun', { name: `${d.name} run`, mapping: link(d), model: d.model, created, failed: errors.length, errors: errors.join('\n'), problems }, user, { internal: true })
+    const run = await create('etlRun', { name: `${d.name} run`, mapping: link(d), model: d.model, created, updated, skipped, failed: errors.length, errors: errors.join('\n'), problems }, user, { internal: true })
     await col('etlRun').updateOne({ _id: run._id }, { $set: { data: made } }) // what Revoke Data deletes
-    await set('mapping', d, user, { state: 'Imported', problems }, `${created} records imported`); return say(`${created} imported, ${errors.length} failed`, { open: `m/etlRun/${run._id}` })
+    await set('mapping', d, user, { state: 'Imported', problems }, `${created} records imported, ${updated} updated`); return say([`${created} imported`, updated && `${updated} updated`, skipped && `${skipped} skipped`, `${errors.length} failed`].filter(Boolean).join(', '), { open: `m/etlRun/${run._id}` })
   },
   async checkData(d, _, user) {
     const data = scanned(d), known = new Map(), problems = []
-    for (const x of await family(d)) for (const { r, n } of await rowsToRun(x, data)) if (problems.length < 2000) problems.push(...(await problemsOf(MODELS[x.d.model], r, n, known)).map(p => ({ ...p, problem: x.child ? `${x.d.name}: ${p.problem}` : p.problem })))
+    for (const x of await family(d)) { const { rows, known: fits } = await rowsToRun(x, data); for (const { r, n } of rows) if (problems.length < 2000) problems.push(...(await problemsOf(MODELS[x.d.model], r, n, known, fits.has(r))).map(p => ({ ...p, problem: x.child ? `${x.d.name}: ${p.problem}` : p.problem }))) }
     await set('mapping', d, user, { problems }, `${problems.length} discrepancies found`); return say(problems.length ? `${problems.length} discrepancies found. See the discrepancy log. Nothing was imported.` : 'No discrepancies. The file is ready to import.')
   },
   async createMasters(d, _, user) {
@@ -87,6 +101,13 @@ const mapping = {
   },
   downloadMapping: async d => file(`${d.name} mapping.csv`, [['Source Sheet Column', 'Field', 'Field Name', 'Default Value'], ...(d.columns || []).map(c => [c.source, c.field, MODELS[d.model].fields[c.field]?.label, c.defaultValue])]),
   downloadTemplate: async d => file(`${d.name} template.csv`, [d.columns?.length ? d.columns.map(c => c.source) : typed(MODELS[d.model]).map(f => f.label)]),
+}
+const etlTemplate = {
+  async fillFields(d, _, user) {
+    if (!d.model) throw new Fail('Choose a Model first'); const m = MODELS[d.model], have = new Set((d.fields || []).flatMap(x => [norm(x.field), norm(x.source)])), add = typed(m).filter(f => !have.has(norm(f.key)) && !have.has(norm(f.label))).map(f => ({ source: f.label, field: f.key, needed: m.required.includes(f.key) }))
+    if (!add.length) throw new Fail('Every field is in the list already'); await set('etlTemplate', d, user, { fields: [...(d.fields || []), ...add] }, `${add.length} fields added`); return say(`${many(add.length, 'field')} added`)
+  },
+  downloadTemplate: async d => { if (!d.fields?.length && !d.model) throw new Fail('Choose a Model first'); return file(`${d.name} template.csv`, [d.fields?.length ? d.fields.map(x => x.source) : typed(MODELS[d.model]).map(f => f.label)]) },
 }
 const etlRun = { async revokeRun(d, _, user) {
   const left = [], kept = []; let n = 0; if (!Array.isArray(d.data)) throw new Fail('This import was made before Revoke Data existed: its records are not known')
@@ -207,6 +228,6 @@ export async function languageOf(user) {
 export const NEWER = {
   emailTemplate,
   user: { resetLink },
-  mapping, etlRun, docReport, proforma, journalEntry, chargeMaster: { makeVariants }, quote: { applyPrices, directAccept }, language: { activateLanguage },
+  mapping, etlTemplate, etlRun, docReport, proforma, journalEntry, chargeMaster: { makeVariants }, quote: { applyPrices, directAccept }, language: { activateLanguage },
   ...Object.fromEntries(['house', 'master', 'job'].map(k => [k, { sendCostSheet: costSheet(k) }])),
 }
