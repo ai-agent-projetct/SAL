@@ -1,9 +1,9 @@
 // Checks of import undo, Word templates, groups, price lists, variants, tax splits, card reservations, settings and languages: node server/test-more.js
 import assert from 'node:assert/strict'
 import { Binary } from 'mongodb'
-import { SETTINGS } from '../shared/schema.js'
+import { SETTINGS, addressFor } from '../shared/schema.js'
 import { applyGroups, guardRecord, limited } from './access.js'
-import { runAction } from './actions.js'
+import { importRows, runAction } from './actions.js'
 import { buildQuery, create, get, model, search, today, addDays, update } from './core.js'
 import { close, col, connect, db } from './db.js'
 import { fill, sample, unzip, zip } from './docx.js'
@@ -242,6 +242,22 @@ await ok('accounting setup: finance reports, bank journals, allowed accounts, cu
   await update('bankAccount', acc._id, { holderName: 'Us' }, admin); assert.equal(await col('journal').countDocuments({ 'bankAccount.id': acc._id }), 1)
   const strict = await create('journal', { name: 'Strict', type: 'Miscellaneous', allowedTypes: ['Expense'] }, admin), e6 = await col('account').findOne({ code: '6000' }), entry = x => create('journalEntry', { name: 'E', date: today(), journal: { id: strict._id }, lines: [{ account: { id: x._id }, debit: 5 }, { account: { id: e6._id }, credit: 5 }] }, admin); await entry(e6); await assert.rejects(entry(led), /not allowed/)
   const c = await create('currency', { code: 'CHF', name: 'CHF', rates: [{ date: '2026-01-02', rate: 0.8 }, { date: '2026-02-02', rate: 0.9 }] }, admin); assert.deepEqual([c.fullName, c.updated, c.rates[0].perUnit, c.autoRate], ['Swiss Franc', '2026-02-02', 1.25, true])
+})
+
+await ok('organizations: addresses, next activity, who was invoiced or billed', async () => {
+  const c = await create('org', { name: 'Address Test', partyTypes: ['Customer', 'Shipper'], address: 'Main 1', addresses: [{ type: 'Invoice Address', address: 'Old 2' }, { type: 'Invoice Address', address: 'Bill 3', city: 'Pune', zip: '411001', isDefault: true }, { type: 'Delivery Address', address: 'Drop 4' }] }, admin)
+  assert.deepEqual([addressFor(c, 'Invoice Address'), addressFor(c, 'Delivery Address'), addressFor(c, 'Private Address')], ['Bill 3, Pune 411001', 'Drop 4', null]); await assert.rejects(update('org', c._id, { addresses: [{ type: 'Moon' }] }, admin), /not an option/)
+  const has = async f => (await search('org', { q: 'Address Test', named: [f] }, admin)).total; assert.deepEqual([await has('Customer Invoices'), await has('Vendor Bills')], [0, 0]); await create('proforma', { customer: c._id, currency: usd._id, lines: [] }, admin); assert.deepEqual([await has('Customer Invoices'), await has('Vendor Bills')], [1, 0])
+  for (const [name, dueDate, state] of [['Later', '2099-02-01', 'Open'], ['First', '2099-01-01', 'Open'], ['Gone', '2098-01-01', 'Done']]) await create('activity', { name, dueDate, docModel: 'org', docId: c._id, state }, admin, { internal: true })
+  assert.equal((await search('org', { q: 'Address Test' }, admin)).rows[0].nextActivity, '2099-01-01 First'); const g = (await search('org', { q: 'Address Test', groupBy: 'partyTypes' }, admin)).groups; assert.deepEqual(g.map(x => x.value).sort(), ['Customer', 'Shipper']); assert.ok(g[0].rows[0].nextActivity)
+})
+
+await ok('schedules: names, times, details of the carrier, source of the data', async () => {
+  const [a, b] = await col('port').find({ isSea: true, 'country.id': { $exists: true } }).limit(2).toArray(), code = async p => (await col('country').findOne({ _id: p.country.id })).code, sea = await col('carrier').findOne({ scac: { $nin: [null, ''] } })
+  const s = await create('sailing', { voyageNumber: '77E', carrier: sea._id, originPort: a._id, destinationPort: b._id, etd: '2099-03-01T08:30', eta: '2099-03-11' }, admin); assert.deepEqual([s.name, s.scac, s.etd, s.eta, s.transitDays], [`[77E] ${sea.scac} (${await code(a)} → ${await code(b)})`, sea.scac, '2099-03-01T08:30', '2099-03-11T00:00', 10])
+  const blank = await create('air', {}, admin); assert.deepEqual([blank.name, blank.source], ['New Schedule', 'Manual Entry']); await assert.rejects(update('sailing', s._id, { eta: '2099-02-01' }, admin), /before ETD/)
+  await importRows('air', [{ flightNumber: 'ZZ9', etd: '2099-01-01 09:15' }], admin); const f = await col('air').findOne({ flightNumber: 'ZZ9' }); assert.deepEqual([f.source, f.name, f.etd], ['Imported', '[ZZ9]', '2099-01-01T09:15'])
+  const h = await create('house', { customer: org._id, transportMode: 'SEA', originPort: a._id, destinationPort: b._id, etd: '2099-02-01' }, admin); await act('house', h, 'fetchLegs'); const got = await get('house', h._id); assert.deepEqual([got.etd, got.eta], ['2099-03-01', '2099-03-11'])
 })
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

@@ -1,6 +1,6 @@
 import { col, db, nextId } from './db.js'
 import { parseCsv } from '../shared/csv.js'
-import { MODELS, visible } from '../shared/schema.js'
+import { MODELS, addressFor, visible } from '../shared/schema.js'
 import { targetActual } from './reports.js'
 import { Fail, addDays, chat, cleanFields, create, get, link, may, now, num, round, setting, today, unitsFor, update } from './core.js'
 import { chores } from './jobs.js'
@@ -58,7 +58,7 @@ const invoice = by => async (d, _, user) => {
 }
 export async function invoiceFor(org, cs, by, d, user, extra = {}) {
   const gst = await taxRules(org, d.company), free = gst.gstTax === 'Zero-rated export'
-  const inv = await create('proforma', { customer: link(org), customerAddress: org.address, [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, dueDate: await dueFor(org, 'proforma', extra.date || today()), currency: cs[0].currency, lines: cs.map(c => (free ? { ...LINE(c), tax: null } : LINE(c))), ...gst, ...extra }, user, { internal: true })
+  const inv = await create('proforma', { customer: link(org), customerAddress: addressFor(org, 'Invoice Address') || org.address, [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, dueDate: await dueFor(org, 'proforma', extra.date || today()), currency: cs[0].currency, lines: cs.map(c => (free ? { ...LINE(c), tax: null } : LINE(c))), ...gst, ...extra }, user, { internal: true })
   for (const c of cs) await update('charge', c._id, { proforma: link(inv) }, user, { internal: true })
   return inv
 }
@@ -427,7 +427,7 @@ export async function importRows(k, rows, user, made = () => {}) { // made gets 
   const m = MODELS[k], errors = [], records = []; let created = 0, updated = 0
   for (const [i, r] of rows.entries()) {
     try {
-      const body = {}
+      const body = k === 'sailing' || k === 'air' ? { source: 'Imported' } : {}
       for (const [key, v] of Object.entries(r)) {
         const f = Object.hasOwn(m.fields, key) && m.fields[key]; if (!f || v === '' || v === undefined) continue
         if (f.type !== 'rel') { body[key] = v; continue }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { LOCKED, MASTER_LIST, MODELS, NEXT, PRIVATE, PRINT_IF, PRINT_MODES, can, defaultsFor, fieldOf, listEntries, modelNamed, statesFor, visible } from '../../shared/schema.js'
+import { LOCKED, MASTER_LIST, MODELS, NEXT, PRIVATE, PRINT_IF, PRINT_MODES, addressFor, can, defaultsFor, fieldOf, listEntries, modelNamed, statesFor, visible } from '../../shared/schema.js'
 import { parseCsv, plainCsv, toCsv } from '../../shared/csv.js'
 import { api, date, download, go, isNum, money, setGuard, show, t as tr, useLoad } from './api.js'
 import { DashCrumb, fromDash } from './board.jsx'
@@ -18,7 +18,7 @@ export function Form({ k, id, query = {}, dialog, onDone }) {
   if (error) return <div className="page"><Problem text={error} retry={reload} /></div>
   if (!doc || (isNew && !draft && data.writable)) return <div className="loading" role="status">Loading</div>
   const set = (key, v) => setDraft(d => ({ ...d, [key]: v, ...(v && m.fields[key]?.opt === 'org' && m.fields[key + 'Address'] && v.id !== d[key]?.id ? { [key + 'Address']: null } : {}) }))
-  const pickOrg = async (key, v) => { set(key, v); if (v?.id && m.fields[key]?.opt === 'org' && m.fields[key + 'Address']) try { const { doc: o } = await api(`m/org/${v.id}`); setDraft(d => (d?.[key]?.id === v.id ? { ...d, [key + 'Address']: [o.address, o.city, o.country?.name].filter(Boolean).join(', ') } : d)) } catch { /* the address can be typed */ } }
+  const pickOrg = async (key, v) => { set(key, v); if (v?.id && m.fields[key]?.opt === 'org' && m.fields[key + 'Address']) try { const { doc: o } = await api(`m/org/${v.id}`); setDraft(d => (d?.[key]?.id === v.id ? { ...d, [key + 'Address']: addressFor(o, k === 'proforma' ? 'Invoice Address' : key === 'consignee' ? 'Delivery Address' : null) || [o.address, o.city, o.country?.name].filter(Boolean).join(', ') } : d)) } catch { /* the address can be typed */ } }
   const save = async () => {
     setBusy(true)
     try { if (MASTER_LIST[k] || k === 'uom') setTimeout(app.refresh, 500); if (isNew) { const d = await api('m/' + k, draft); setGuard(null); toast(`${m.one} created`); dialog ? onDone() : go(`m/${k}/${d._id}`, true) } else { const { state, fin, ...body } = draft; await api(`m/${k}/${id}`, body, 'PUT'); setGuard(null); toast('Saved'); if (dialog) return onDone(); setDraft(null); reload(); bump(x => x + 1) } return true } catch (e) { fail(e) } finally { setBusy(false) }

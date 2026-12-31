@@ -132,6 +132,9 @@ The number in brackets is the feature number in the proposal document.
 - Product category income and expense accounts are used in the ledger and the reports. A journal with allowed account types or accounts refuses other accounts in journal entries.
 - Add a Bank Account also creates a ledger account and a bank journal. Currencies with a fixed rate, or with Fetch Exchange Rate off, are skipped when rates are fetched.
 - Account Finance Reports: sections with a code, date scope, account type or code prefix and a formula (sum, -sum, or codes such as INC - EXG). Open Report runs it, with comparison and journal filter where the report allows them.
+- Organizations open grouped by party type. Next Activity is the first open activity of a record. The filters Customer Invoices and Vendor Bills show who was ever invoiced or billed us.
+- Addresses of an organization have a type and a default. An invoice takes the invoice address, and a consignee the delivery address, before the main address.
+- Schedules have times on ETD, ATD, ETA and ATA. An empty name becomes, for example, [77E] ABCD (AE → IN). SCAC, IATA and IMO numbers and the transit days are filled in when left empty. Source says whether a schedule was typed in or imported.
 - What we owe is negative in Vendor Statement, Outstanding Vendor Statement and Aged Payable, as in the ledger. Aged reports and outstanding statements count from the due date or the invoice date. Aged reports have five periods; Period Length in Days changes their size (30 when empty).
 - Invoice Analysis: rows, optional columns, and a measure (untaxed total, average price, quantity, count, total, due), for customers or vendors, with a chart. By product category or analytic account it counts invoice lines instead of whole documents.
 - Balance Sheet: accounts chosen on an asset count as fixed assets, those on a deferred expense as prepayments. Current year earnings follow the calendar year.

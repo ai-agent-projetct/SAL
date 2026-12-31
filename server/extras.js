@@ -159,7 +159,7 @@ const target = { async recompute(t, _, user) {
 } }
 const quote = { async fetchSchedule(q, _, user) {
   const legs = await fetchLegs(q), air = q.transportMode === 'AIR', days = (a, b) => (a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 864e5) : null), row = l => ({ carrier: l.carrier, originPort: l.originPort, destinationPort: l.destinationPort, serviceName: l.schedule.serviceName || l.service, ttDays: days(l.etd, l.eta) })
-  await set('quote', q, user, { ...(air ? { addFlight: true, flightPlans: legs.map(l => ({ ...row(l), flightNumber: l.voyage, aircraftType: l.schedule.aircraftType, etd: l.etd && `${l.etd}T00:00`, eta: l.eta && `${l.eta}T00:00` })) } : { addVessel: true, vesselPlans: legs.map(l => ({ ...row(l), vessel: l.vessel, voyageNumber: l.voyage, siCutoff: l.schedule.siCutoff })) }), carrier: q.carrier || legs[0].carrier, transitDays: days(legs[0].etd, legs.at(-1).eta) }, 'Schedule imported')
+  await set('quote', q, user, { ...(air ? { addFlight: true, flightPlans: legs.map(l => ({ ...row(l), flightNumber: l.voyage, aircraftType: l.schedule.aircraftType, etd: l.schedule.etd, eta: l.schedule.eta })) } : { addVessel: true, vesselPlans: legs.map(l => ({ ...row(l), vessel: l.vessel, voyageNumber: l.voyage, siCutoff: l.schedule.siCutoff })) }), carrier: q.carrier || legs[0].carrier, transitDays: days(legs[0].etd, legs.at(-1).eta) }, 'Schedule imported')
   return say(`${legs.length === 1 ? 'Direct service' : 'Service with one transshipment'} on ${legs[0].etd} added`)
 } }
 

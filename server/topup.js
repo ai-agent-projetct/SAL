@@ -8,7 +8,16 @@ import { addDays, addMonths, create, link, refreshFin, syncLists, today, update 
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
 export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
-export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh(); await eighth() }
+export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh(); await eighth(); await ninth() }
+async function ninth() { // schedules with times, address types and who was invoiced or billed
+  if (await db.collection('meta').findOne({ _id: 'topup-9' })) return
+  const day = /^\d{4}-\d\d-\d\d$/, types = LISTS.addressType
+  for (const k of ['sailing', 'air']) for (const f of ['etd', 'atd', 'eta', 'ata']) await col(k).updateMany({ [f]: day }, [{ $set: { [f]: { $concat: ['$' + f, 'T00:00'] } } }])
+  for (const k of ['sailing', 'air']) await col(k).updateMany({ source: null }, { $set: { source: 'Manual Entry' } })
+  for (const [k, who, flag] of [['proforma', 'customer', 'hasInvoices'], ['bill', 'vendor', 'hasBills']]) await col('org').updateMany({ _id: { $in: (await col(k).distinct(who + '.id')).filter(Boolean) } }, { $set: { [flag]: true } })
+  for (const o of await col('org').find({ 'addresses.type': { $nin: [null, ...types] } }).toArray()) await col('org').updateOne({ _id: o._id }, { $set: { addresses: o.addresses.map(a => (!a.type || types.includes(a.type) ? a : { ...a, type: types.find(t => t.toLowerCase().startsWith(a.type.trim().toLowerCase())) || 'Other Address', notes: [a.type, a.notes].filter(Boolean).join('. ') })) } })
+  await db.collection('meta').updateOne({ _id: 'topup-9' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
 async function eighth() { // the accounting configuration now takes part in invoices and reports
   if (await db.collection('meta').findOne({ _id: 'topup-8' })) return
   for (const t of await col('paymentTerm').find({ days: { $gte: 0 }, 'terms.0': { $exists: false } }).toArray()) await col('paymentTerm').updateOne({ _id: t._id }, { $set: { terms: [{ dueType: 'Balance', days: t.days }] } })

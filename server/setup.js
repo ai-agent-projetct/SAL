@@ -41,6 +41,8 @@ prepare.push(async (k, d, user) => {
   const org = await one('org', d[k === 'bill' ? 'vendor' : 'customer']); d.fiscalPosition ??= link(await positionFor(org, d.company))
   d.lines = await dress(k, d, d.lines || [], user); d.dueDate ||= await dueFor(org, k, d.date || today())
 })
+// Remembers who was invoiced and who billed us, for the filters on Organizations.
+hooks.push(async (k, d, old) => { const who = !old && { proforma: d.customer, bill: d.vendor }[k]; if (who) await col('org').updateOne({ _id: who.id }, { $set: { [k === 'bill' ? 'hasBills' : 'hasInvoices']: true } }) })
 // A bank account of our own gets a ledger account and a bank journal, so that payments can be booked on it.
 hooks.push(async (k, d, old) => {
   if (k !== 'bankAccount' || old || !d.makeJournal) return

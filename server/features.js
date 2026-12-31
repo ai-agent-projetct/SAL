@@ -180,7 +180,7 @@ hooks.push(async (k, d, old) => {
 // ---------- shipments: branches, transshipment, loading, papers ----------
 export const newer = async (k, x) => (await col(k).find(x).sort({ etd: 1 }).limit(200).toArray())
 export async function fetchLegs(d) {
-  if (!d.originPort || !d.destinationPort) throw new Fail('Set the origin and destination port first'); const k = d.transportMode === 'AIR' ? 'air' : 'sailing', from = d.etd || today(), leg = s => ({ carrier: s.carrier, service: s.vessel?.name || s.name, voyage: s.voyageNumber || s.flightNumber, vessel: s.vessel, schedule: s, originPort: s.originPort, destinationPort: s.destinationPort, etd: s.etd, eta: s.eta })
+  if (!d.originPort || !d.destinationPort) throw new Fail('Set the origin and destination port first'); const k = d.transportMode === 'AIR' ? 'air' : 'sailing', from = d.etd || today(), leg = s => ({ carrier: s.carrier, service: s.vessel?.name || s.name, voyage: s.voyageNumber || s.flightNumber, vessel: s.vessel, schedule: s, originPort: s.originPort, destinationPort: s.destinationPort, etd: s.etd?.slice(0, 10), eta: s.eta?.slice(0, 10) })
   const one = (a, b, on) => newer(k, { 'originPort.id': a, 'destinationPort.id': b, etd: { $gte: on } })
   if (!d.transPort) { const [s] = await one(d.originPort.id, d.destinationPort.id, from); if (!s) throw new Fail('No direct schedule found from the ETD on. Set a transshipment port to search two legs.'); return [leg(s)] }
   for (const a of await one(d.originPort.id, d.transPort.id, from)) { const [b] = await one(d.transPort.id, d.destinationPort.id, a.eta || a.etd); if (b) return [leg(a), leg(b)] }

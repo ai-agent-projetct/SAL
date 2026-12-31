@@ -98,7 +98,7 @@ function coerce(f, v) {
     case 'num': case 'money': { const n = Number(v); if (!Number.isFinite(n)) throw new Fail(`${f.label} must be a number`); return n }
     case 'bool': return v === true || v === 'true' || v === 'Yes' || v === '1'
     case 'date': if (!/^\d{4}-\d\d-\d\d/.test(v) || Number.isNaN(Date.parse(String(v).slice(0, 10)))) throw new Fail(`${f.label} is not a valid date`); return String(v).slice(0, 10)
-    case 'dt': if (Number.isNaN(Date.parse(v))) throw new Fail(`${f.label} is not a valid date and time`); return String(v).slice(0, 16)
+    case 'dt': if (Number.isNaN(Date.parse(v))) throw new Fail(`${f.label} is not a valid date and time`); return /^\d{4}-\d\d-\d\d$/.test(v) ? `${v}T00:00` : String(v).slice(0, 16).replace(' ', 'T')
     case 'rel': { const id = Number(v.id ?? v); if (!Number.isInteger(id)) throw new Fail(`${f.label}: choose a record from the list`); return { id, name: String(v.name ?? '') } }
     case 'rels': return (Array.isArray(v) ? v : []).map(x => coerce({ ...f, type: 'rel' }, x))
     case 'tags': return (Array.isArray(v) ? v : String(v).split(',')).map(x => String(x).trim()).filter(Boolean)
@@ -136,6 +136,11 @@ async function compute(k, d, old) {
   if (k === 'serialNumber') d.preview = `${(d.prefix || '').replace('{y}', today().slice(0, 4)).replace('{m}', today().slice(5, 7))}${String(num(d.next) || 1).padStart(num(d.size), '0')}`
   if (k === 'accountSequence' && !/\d$/.test(d.code || '')) throw new Fail('The code is the first number to use, for example 6000')
   if (k === 'currency') { for (const r of d.rates || []) r.perUnit = num(r.rate) ? +(1 / r.rate).toFixed(6) : null; d.updated = (d.rates || []).map(r => r.date).filter(Boolean).sort().at(-1) ?? d.updated ?? null; if (!d.fullName) try { d.fullName = new Intl.DisplayNames('en', { type: 'currency' }).of(d.code || d.name) } catch { /* not a currency code */ } }
+  if (k === 'sailing' || k === 'air') {
+    const c = d.carrier && await col('carrier').findOne({ _id: d.carrier.id }), place = async p => { const port = p && await col('port').findOne({ _id: p.id }), land = port?.country && await col('country').findOne({ _id: port.country.id }); return land?.code || port?.code || '' }
+    if (k === 'sailing') { d.scac ||= c?.scac ?? null; d.imo ||= (d.vessel && (await col('vessel').findOne({ _id: d.vessel.id }))?.imo) ?? null; d.transitDays ||= d.etd && d.eta ? Math.max(0, Math.round((Date.parse(d.eta) - Date.parse(d.etd)) / 864e5)) : null } else d.iata ||= c?.iata ?? null
+    d.source ||= 'Manual Entry'; if (!d.name) { const no = d.voyageNumber || d.flightNumber, a = await place(d.originPort), b = await place(d.destinationPort); d.name = [no && `[${no}]`, d.scac || d.iata || d.carrier?.name, (a || b) && `(${a} → ${b})`].filter(Boolean).join(' ') || 'New Schedule' }
+  }
   if (k === 'payment') d.words = inWords(d.amount, d.currency?.name)
   if (k === 'org') d.sameVat = d.vat ? (await col('org').find({ vat: d.vat, _id: { $ne: d._id } }, { projection: { name: 1 } }).limit(5).toArray()).map(o => o.name).join(', ') || null : null // as of the last save
   if (k === 'asset') await computeAsset(d, old)
@@ -418,6 +423,11 @@ async function addLinks(rows, user) {
   const [h, j, files] = await Promise.all([of('house'), of('job'), db.collection('files').distinct('id', { model: 'quote', id: { $in: ids } })]), names = (ds, id, f) => ds.filter(d => d.quote.id === id).map(d => d[f]).filter(Boolean).join(', ')
   for (const r of rows) Object.assign(r, { houseBl: names(h, r._id, 'hblNo'), jobNo: names(j, r._id, 'ref'), hasDocs: files.includes(r._id) ? 'Yes' : 'No' })
 }
+async function addNext(m, rows) { // the first open activity of each row
+  if (!m.views?.includes('activity')) return
+  const next = new Map(); for (const a of await col('activity').find({ docModel: m.key, docId: { $in: rows.map(r => r._id) }, state: 'Open' }).sort({ dueDate: -1 }).toArray()) next.set(a.docId, a)
+  for (const r of rows) { const a = next.get(r._id); if (a) r.nextActivity = [a.dueDate, a.name].filter(Boolean).join(' ') }
+}
 // `extra` is a ready query from the server itself, never from the browser.
 export function buildQuery(m, { q, named = [], custom = [], domain = {}, company } = {}, user, extra) {
   const and = extra ? [extra] : []
@@ -454,10 +464,10 @@ export async function search(k, opt, user, extra) {
       const [count, rows] = await Promise.all([col(k).countDocuments(w), find(w, Math.min(limit, 40))])
       return { value: v, count, rows }
     }))
-    if (k === 'quote') await addLinks(groups.flatMap(g => g.rows), user)
+    if (k === 'quote') await addLinks(groups.flatMap(g => g.rows), user); await addNext(m, groups.flatMap(g => g.rows))
     return { groups: groups.filter(g => g.count || opt.allGroups), total: await col(k).countDocuments(where) }
   }
   const [rows, count] = await Promise.all([find(where, limit, skip), col(k).countDocuments(where)])
-  if (k === 'quote') await addLinks(rows, user)
+  if (k === 'quote') await addLinks(rows, user); await addNext(m, rows)
   return { rows, total: count }
 }
