@@ -17,10 +17,10 @@ const P = {
 export const Icon = ({ n, size = 18 }) => <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={P[n] || P.box} /></svg>
 export const Btn = ({ icon, children, kind = '', ...p }) => <button type="button" className={`btn ${kind} ${children ? '' : 'sq'}`} {...p}>{icon && <Icon n={icon} size={16} />}{tr(children)}</button>
 
-export function Menu({ label, icon, children, kind = 'ghost', align = 'left', title }) {
+export function Menu({ label, icon, children, kind = 'ghost', align = 'left', title, badge }) {
   const [on, set] = useState(false), ref = useRef()
   useEffect(() => { if (!on) return; const off = e => { if (e.type === 'keydown' ? e.key === 'Escape' : !ref.current?.contains(e.target)) set(false) }; addEventListener('pointerdown', off); addEventListener('keydown', off); return () => { removeEventListener('pointerdown', off); removeEventListener('keydown', off) } }, [on])
-  return <div className="menu" ref={ref}><Btn icon={icon} kind={kind} aria-expanded={on} aria-label={title} title={title} onClick={() => set(!on)}>{tr(label)}{label && <Icon n="down" size={13} />}</Btn>{on && <div className={`pop ${align}`} onClick={e => { if (e.target.closest('[data-close]')) set(false) }}>{children}</div>}</div>
+  return <div className={`menu ${badge ? 'badge' : ''}`} ref={ref}><Btn icon={icon} kind={kind} aria-expanded={on} aria-label={title} title={title} onClick={() => set(!on)}>{tr(label)}{label && <Icon n="down" size={13} />}</Btn>{badge > 0 && <i>{badge}</i>}{on && <div className={`pop ${align}`} onClick={e => { if (e.target.closest('[data-close]')) set(false) }}>{children}</div>}</div>
 }
 export const Item = ({ on, children, keep, ...p }) => <button type="button" className="item" {...(keep ? {} : { 'data-close': '' })} {...p}>{on !== undefined && <span className="tick">{on && <Icon n="check" size={14} />}</span>}{tr(children)}</button>
 

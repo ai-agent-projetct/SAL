@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { HIDDEN, LISTS, MASTER_LIST, MODELS, PORTAL_ROLES, PRIVATE, WRITE, can } from '../shared/schema.js'
 import { close, col, connect, db } from './db.js'
-import { Fail, addDays, audit, buildQuery, chat, clean, create, get, hash, link, model, now, num, remove, search, setting, today, update, verify } from './core.js'
+import { Fail, addDays, audit, buildQuery, chat, clean, create, few, get, hash, link, model, now, num, remove, search, setting, today, update, verify } from './core.js'
 import { chargeListAction, importRows, runAction } from './actions.js'
 import { behind, dashboard, dropFavourite, saveFavourite } from './dash.js'
 import { actionCentre, analyticBalance, entriesOf, flow, report, targets } from './reports.js'
@@ -20,6 +20,7 @@ import { stripeHook } from './pay.js'
 import { pdfText } from './pdf.js'
 import { portal } from './portal.js'
 import { demoPassword, indexes, seed } from './seed.js'
+import { readTalk, sayIn, startTalk, talksOf } from './talk.js'
 import { topUp } from './topup.js'
 
 const app = express(), root = fileURLToPath(new URL('..', import.meta.url)), MB = 2 ** 20
@@ -76,11 +77,22 @@ app.post('/api/logout', async (req, res) => { await db.collection('sessions').de
 const lists = () => ({ lists: Object.fromEntries([...Object.values(MASTER_LIST), 'weightUnit', 'volumeUnit'].map(n => [n, LISTS[n]])), hidden: HIDDEN }) // changed under Freight Masters
 app.get('/api/me', async (req, res) => {
   const mustChange = await expired(req.user); if (mustChange || PORTAL_ROLES.includes(req.user.role)) { const { _id, name, email, role, org } = req.user; return res.json({ user: { _id, name, email, role, org }, mustChange, portal: PORTAL_ROLES.includes(role), companies: [], activities: 0, messages: [], ...lists() }) }
-  const [years, companies, activities, messages] = await Promise.all([col('fiscalYear').find({ from: { $ne: null }, to: { $ne: null } }, { projection: { name: 1, from: 1, to: 1 } }).sort({ from: -1 }).toArray(), col('company').find(req.user.only ? { _id: { $in: req.user.only } } : {}, { projection: { name: 1, code: 1, address: 1, street: 1, street2: 1, city: 1, zip: 1, email: 1, vat: 1, logo: 1, favicon: 1, bankDetails: 1 } }).toArray(), col('activity').countDocuments({ 'assignedTo.id': req.user._id, state: 'Open' }), db.collection('chatter').find({ type: { $in: ['message', 'portal'] }, model: { $nin: [...(req.user.only ? Object.keys(MODELS) : []), ...Object.keys(req.user.rules || {}), ...Object.keys(req.user.access || {}).filter(k => req.user.access[k].read === false)] } }).sort({ at: -1 }).limit(20).toArray()])
+  const [years, companies, activities, messages] = await Promise.all([col('fiscalYear').find({ from: { $ne: null }, to: { $ne: null } }, { projection: { name: 1, from: 1, to: 1 } }).sort({ from: -1 }).toArray(), col('company').find(req.user.only ? { _id: { $in: req.user.only } } : {}, { projection: { name: 1, code: 1, address: 1, street: 1, street2: 1, city: 1, zip: 1, email: 1, vat: 1, logo: 1, favicon: 1, bankDetails: 1 } }).toArray(), col('activity').find(buildQuery(MODELS.activity, { named: ['My Activities', 'Open'] }, req.user), { projection: { docModel: 1, dueDate: 1 } }).toArray(), req.user.notify === 'By email' ? [] : db.collection('chatter').find({ type: { $in: ['message', 'portal'] }, model: { $nin: [...(req.user.only ? Object.keys(MODELS) : []), ...Object.keys(req.user.rules || {}), ...Object.keys(req.user.access || {}).filter(k => req.user.access[k].read === false)] } }).sort({ at: -1 }).limit(20).toArray()])
   const settings = Object.fromEntries(await Promise.all(['dateFormat', 'pageSize', 'invoiceNote', 'invoicePayCode', 'uploadMb'].map(async c => [c, await setting(c)])))
-  res.json({ user: { ...req.user, outside: undefined, limited: limited(req.user) }, years, companies, activities, messages, settings, languages: (await col('language').find({ active: true }, { projection: { name: 1 } }).sort({ name: 1 }).toArray()).map(l => ({ id: l._id, name: l.name })), language: await languageOf(req.user), ...lists() })
+  const todo = [...Map.groupBy(activities, a => a.docModel || null)].map(([model, l]) => { const late = l.filter(a => a.dueDate && a.dueDate < today()).length, now = l.filter(a => a.dueDate === today()).length; return { model, label: MODELS[model]?.label || 'Other', late, today: now, later: l.length - late - now } })
+  res.json({ user: { ...req.user, outside: undefined, limited: limited(req.user) }, years, companies, activities: activities.length, todo, messages, settings, languages: (await col('language').find({ active: true }, { projection: { name: 1 } }).sort({ name: 1 }).toArray()).map(l => ({ id: l._id, name: l.name })), language: await languageOf(req.user), ...lists() })
 })
 app.post('/api/me/language', async (req, res) => { const l = req.body?.id ? await col('language').findOne({ _id: Number(req.body.id), active: true }) : null; if (req.body?.id && !l) throw new Fail('That language is not active'); await col('user').updateOne({ _id: req.user._id }, { $set: { language: link(l) } }); res.json({ ok: true }) })
+
+// Only these: a new name would change the record rules that say "me", and the email is the sign-in.
+app.post('/api/me/profile', async (req, res) => {
+  const b = Object.fromEntries(['image', 'timezone', 'signature', 'notify', 'language'].filter(k => k in (req.body || {})).map(k => [k, req.body[k]])); if (b.language && !await col('language').findOne({ _id: Number(b.language.id), active: true })) throw new Fail('That language is not active')
+  await update('user', req.user._id, b, req.user, { internal: true, note: 'Own preferences changed' }); res.json({ ok: true })
+})
+app.get('/api/talk', async (req, res) => res.json(await talksOf(req.user)))
+app.post('/api/talk', async (req, res) => res.json(await startTalk(req.body || {}, req.user)))
+app.get('/api/talk/:id', async (req, res) => res.json(await readTalk(req.params.id, req.user)))
+app.post('/api/talk/:id', async (req, res) => { await sayIn(req.params.id, req.body?.text, req.user); res.json({ ok: true }) })
 
 const readable = (req, k) => { model(k); if (!can(req.user, k, 'read')) throw new Fail(`Your groups do not allow you to open ${MODELS[k].label}`, 403); if (PRIVATE.includes(k) && !(k === 'auditLog' && !req.user.api && WRITE[req.user.role] && req.user.rights?.includes('Read audit log')) && (req.user.api || req.user.role !== 'Administrator')) throw new Fail(`Only administrators can open ${k === 'user' ? 'user accounts' : MODELS[k].label.toLowerCase()}`, 403) }
 const writable = (req, k) => { readable(req, k); if (!can(req.user, k)) throw new Fail(`Your access group (${req.user.role}) can view ${MODELS[k].label} but not change it`, 403) }
@@ -124,8 +136,10 @@ app.get('/api/on/:k/:id', async (req, res) => {
   const [chatter, files, activities] = await Promise.all([db.collection('chatter').find(at).sort({ at: -1 }).limit(100).toArray(), db.collection('files').find(at, { projection: { data: 0 } }).toArray(), col('activity').find({ docModel: at.model, docId: at.id, state: 'Open' }).toArray()])
   res.json({ chatter, files, activities, followers: d.followers || [] })
 })
-app.post('/api/on/:k/:id/post', async (req, res) => { const d = await onRecord(req), text = String(req.body?.text || '').trim().slice(0, 5000); if (!text) throw new Fail('Write something first'); await chat(req.params.k, d._id, req.user, ['note', 'portal'].includes(req.body.type) ? req.body.type : 'message', text); res.json({ ok: true }) })
-app.post('/api/on/:k/:id/activity', async (req, res) => { const d = await onRecord(req); const { name, type, dueDate, assignedTo, notes } = req.body || {}; await create('activity', { name, type: type || 'To Do', dueDate, assignedTo, notes, docLabel: d.display, docModel: req.params.k, docId: d._id }, req.user, { internal: true }); res.json({ ok: true }) })
+// Tells the colleagues who chose email over the messages in the app.
+const mailed = async (k, id, who, what, user) => { const to = await col('user').find({ ...who, notify: 'By email', active: true, _id: { $ne: user._id, ...who._id } }, { projection: { name: 1 } }).toArray(); if (to.length) await chat(k, id, user, 'log', `${what} emailed to ${to.map(u => u.name).join(', ')} (email simulated)${user.signature ? `\n${user.signature}` : ''}`) }
+app.post('/api/on/:k/:id/post', async (req, res) => { const d = await onRecord(req), text = String(req.body?.text || '').trim().slice(0, 5000); if (!text) throw new Fail('Write something first'); await chat(req.params.k, d._id, req.user, ['note', 'portal'].includes(req.body.type) ? req.body.type : 'message', text); if (!['note', 'portal'].includes(req.body.type)) await mailed(req.params.k, d._id, { name: { $in: d.followers || [] } }, 'Message', req.user); res.json({ ok: true }) })
+app.post('/api/on/:k/:id/activity', async (req, res) => { const d = await onRecord(req); const { name, type, dueDate, assignedTo, notes } = req.body || {}; const a = await create('activity', { name, type: type || 'To Do', dueDate, assignedTo, notes, docLabel: d.display, docModel: req.params.k, docId: d._id }, req.user, { internal: true }); if (req.body.done) await runAction('activity', a._id, 'done', {}, req.user); else if (a.assignedTo) await mailed(req.params.k, d._id, { _id: { $eq: a.assignedTo.id } }, `Activity “${a.name}”`, req.user); res.json({ ok: true }) })
 app.post('/api/on/:k/:id/follow', async (req, res) => { const d = await onRecord(req), on = d.followers?.includes(req.user.name); await col(req.params.k).updateOne({ _id: d._id }, on ? { $pull: { followers: req.user.name } } : { $addToSet: { followers: req.user.name } }); res.json({ ok: true }) })
 app.post('/api/on/:k/:id/files', express.raw({ type: () => true, limit: 10 * MB }), async (req, res) => {
   writable(req, req.params.k); const d = await onRecord(req), name = String(req.query.name || 'file').replace(/[\\/\r\n"]/g, '_').slice(0, 200)
@@ -155,7 +169,7 @@ app.get('/api/openapi.json', (req, res) => res.json(openApi(`${req.protocol}://$
 app.get('/api/report/:key', async (req, res) => res.json(await report(req.params.key, req.query)))
 // Keeps the report as a file under ETL, Download Report.
 app.post('/api/report/:key/save', async (req, res) => { const { format, ...q } = req.body || {}, d = await saveReport(req.params.key, q, req.user, format); res.json({ open: `m/downloadReport/${d._id}`, message: 'Saved under ETL, Download Report' }) })
-app.get('/api/dash/target', async (req, res) => res.json(await targets(Number(req.query.company) || null, /^\d{4}-\d\d$/.test(req.query.month) ? req.query.month : null)))
+app.get('/api/dash/target', async (req, res) => res.json(await targets(few(req.query.company), /^\d{4}-\d\d$/.test(req.query.month) ? req.query.month : null)))
 app.post('/api/dash/:name', async (req, res) => res.json(await dashboard(req.params.name, req.body || {}, req.user)))
 app.post('/api/dash/:name/favourite', async (req, res) => res.json(await saveFavourite(req.params.name, req.body, req.user)))
 app.delete('/api/dash/:name/favourite/:id', async (req, res) => res.json(await dropFavourite(req.params.name, req.params.id, req.user)))

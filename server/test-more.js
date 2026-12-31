@@ -1,10 +1,10 @@
 // Checks of import undo, Word templates, groups, price lists, variants, tax splits, card reservations, settings and languages: node server/test-more.js
 import assert from 'node:assert/strict'
 import { Binary } from 'mongodb'
-import { SETTINGS, addressFor } from '../shared/schema.js'
+import { MODELS, SETTINGS, addressFor } from '../shared/schema.js'
 import { applyGroups, guardRecord, limited } from './access.js'
 import { importRows, runAction } from './actions.js'
-import { buildQuery, create, get, model, search, today, addDays, update } from './core.js'
+import { buildQuery, create, few, get, model, search, today, addDays, update } from './core.js'
 import { close, col, connect, db } from './db.js'
 import { fill, sample, unzip, zip } from './docx.js'
 import { languageOf, printWord, wordReports } from './more.js'
@@ -14,6 +14,7 @@ import { indexes, seed } from './seed.js'
 import { saveReport } from './jobs.js'
 import { askReset, usePassword } from './reset.js'
 import { dueOn } from './setup.js'
+import { readTalk, sayIn, startTalk, talksOf } from './talk.js'
 import { verify } from './core.js'
 import { checkDigit } from '../shared/container.js'
 import { openXlsx, toXlsx } from '../shared/xlsx.js'
@@ -306,6 +307,26 @@ await ok('ETL reports: summary, detail and unfolding lines add up to the same to
   for (const houseBy of ['Transport Mode', 'ETD', 'Created On', 'Status']) assert.equal((await report('consolidatedHouseShipmentReport', { from, to, houseBy })).totals.count, await col('house').countDocuments({ date: { $gte: from } }), houseBy)
   const one = await report('shipmentAnalysis', { from, to }), two = await report('shipmentAnalysis', { from, to, thenBy: 'Freight product' }); assert.deepEqual(two.totals, one.totals); assert.ok(two.rows.length > one.rows.length); near(one.totals.recMargin, one.totals.recRev - one.totals.recCost)
   assert.ok(one.saved)
+})
+
+await ok('top bar: chats stay private, channels are open, several companies, preferences', async () => {
+  const staff = await col('user').find({ active: true, role: { $nin: ['Customer', 'Vendor'] } }).limit(3).toArray(), [a, b, c] = staff, guest = await col('user').findOne({ role: 'Customer' })
+  const { id } = await startTalk({ user: b._id }, a); assert.equal((await startTalk({ user: a._id }, b)).id, id); assert.equal((await talksOf(b)).find(t => t.id === id).name, a.name)
+  await sayIn(id, ' Hello ', a); await sayIn(id, 'Second', a); assert.equal((await talksOf(a)).find(t => t.id === id).unread, 0); assert.equal((await talksOf(b)).find(t => t.id === id).unread, 2)
+  assert.deepEqual((await readTalk(id, b)).map(l => [l.text, l.own]), [['Hello', false], ['Second', false]]); assert.equal((await talksOf(b)).find(t => t.id === id).unread, 0)
+  assert.ok(!(await talksOf(c)).some(t => t.id === id)); await assert.rejects(readTalk(id, c), /not found/); await assert.rejects(sayIn(id, 'x', c), /not found/); await assert.rejects(sayIn(id, '  ', a), /Write/)
+  await assert.rejects(startTalk({ user: guest._id }, a), /colleague/); await assert.rejects(startTalk({ user: a._id }, a), /colleague/); await assert.rejects(startTalk({ user: { $gt: 0 } }, a), /colleague/); await assert.rejects(startTalk({ channel: ' # ' }, a), /name/)
+  const ch = await startTalk({ channel: ' Customs & Duty ' }, a); assert.equal(ch.id, 'c-customs-duty'); await sayIn(ch.id, 'Hi all', a); assert.equal((await readTalk(ch.id, c)).length, 1); assert.ok((await talksOf(c)).some(t => t.id === 'c-general'))
+  await assert.rejects(update('user', a._id, { timezone: 'Mars/Base' }, a, { internal: true }), /time zone/)
+
+  const [x, y] = await col('company').find({}).sort({ _id: 1 }).limit(2).toArray(), count = company => col('house').countDocuments(buildQuery(MODELS.house, { company })), none = await col('house').countDocuments({ company: null, archived: { $ne: true } })
+  assert.deepEqual([few(''), few([]), few('3,x,1'), few(2)], [null, null, [3, 1], [2]]); assert.equal(await count([]), await count()); assert.equal(await count([x._id, y._id]), await count(x._id) + await count([y._id]) - none)
+  await create('interBranch', { name: 'Desk hire', from: x._id, to: y._id, amount: 70, date: today() }, null, { internal: true }).then(d => update('interBranch', d._id, { state: 'Confirmed' }, null, { internal: true }))
+  const branch = async co => (await journal(today(), co)).filter(e => e.k === 'interBranch' && e.label === 'Desk hire'); assert.equal((await branch(x._id)).length, 2); assert.equal((await branch([y._id])).length, 2); assert.equal((await branch([x._id, y._id])).length, 0)
+  assert.deepEqual((await report('trialBalance', { company: `${x._id},${y._id}` })).company, [x._id, y._id])
+
+  const act = await create('activity', { name: 'Call the agent', assignedTo: a._id, dueDate: addDays(today(), -1) }, a), list = f => col('activity').countDocuments(buildQuery(MODELS.activity, { named: ['My Activities', f] }, a)); assert.ok(act)
+  assert.ok(await list('Overdue') >= 1); assert.equal(await list('Overdue') + await list('Due Today') + await list('Upcoming'), await list('Open'))
 })
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

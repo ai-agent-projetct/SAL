@@ -397,7 +397,7 @@ const BASIC = {
     unlock: move('mawbStock', 'Draft', 'Unlocked'),
   },
   containerNumber: { changeStatus: changeStatus('containerNumber') },
-  activity: { done: move('activity', 'Done', 'Done') },
+  activity: { async done(d, b, user) { const r = await move('activity', 'Done', 'Done')(d, b, user); if (d.docModel && d.docId) await chat(d.docModel, d.docId, user, 'log', `${d.type || 'Activity'} done: ${d.name}`); return r } },
   mapping: {
     async scan(d, { csv }, user) {
       const rows = parseCsv(csv || ''), h = (d.headerRow || 1) - 1, head = rows[h] || [], body = rows.slice(h + 1).filter(r => r.some(Boolean))

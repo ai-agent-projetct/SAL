@@ -1,6 +1,6 @@
 import { col, db } from './db.js'
 import { MODELS, REPORT_LABELS, REPORT_PARAMS, SAVED_REPORTS, WORKLISTS, listEntries, listLabel } from '../shared/schema.js'
-import { Fail, addDays, buildQuery, num, round, sectionValues, setting, today } from './core.js'
+import { Fail, addDays, buildQuery, few, num, round, sectionValues, setting, today } from './core.js'
 
 const all = (k, where = {}) => col(k).find(where).sort({ _id: 1 }).toArray()
 const sum = (a, f) => round(a.reduce((s, x) => s + num(f(x)), 0))
@@ -12,7 +12,7 @@ const nm = v => v?.name || 'Not set'
 const at = (k, d) => `m/${k}/${d._id}`
 const lane = h => `${nm(h.originPort)} → ${nm(h.destinationPort)}`
 const line = h => h.shippingLine || h.airline
-const own = c => (c ? { 'company.id': { $in: [c, null] } } : {})
+const own = c => (few(c) ? { 'company.id': { $in: [...few(c), null] } } : {})
 // The report's own filters as a query. A filter on something a document does not have, such as transport mode on a service job, leaves that document out.
 const PLAIN = ['transportMode', 'shipmentType', 'cargoType', 'state'], LINK = ['customer', 'shipper', 'vendor', 'salesAgent', 'origin', 'destination', 'quote', 'master', 'house', 'job', 'agent', 'airline', 'warehouse']
 function narrow(k, f = {}) {
@@ -79,8 +79,8 @@ export const FIXED = new Map(Object.values(ACC).map(a => [a[0], a])), KINDS = { 
 // The fixed accounts above plus every other account in the chart, as [code, name, type].
 const chart = async () => { const docs = await all('account'); return { byId: new Map(docs.map(a => [a._id, FIXED.get(a.code) || [a.code || `A${a._id}`, a.name, KINDS[a.accType] || a.accType || 'Expense']])), group: new Map(docs.map(a => [a.code, a.group?.id])), cash: new Set(docs.filter(a => a.accType === 'Bank').map(a => a._id)) } }
 export async function journal(to = '9999', company) {
-  const until = { date: { $lte: to }, ...own(company) }
-  const [assets, banks, moved, pf, bl, pays, entries, branches, { byId, cash }, wip, taxes] = await Promise.all([all('asset', { state: { $in: ['Running', 'Closed'] }, ...own(company) }), all('journal'), all('payment', { state: 'Posted', journal: { $ne: null } }), all('proforma', { booked: true, ...until }), all('bill', { booked: true, ...until }), all('payment', { state: 'Posted', ...until }), all('journalEntry', { state: 'Posted', ...until }), company ? all('interBranch', { state: { $in: ['Confirmed', 'Settled'] }, date: { $lte: to }, $or: [{ 'from.id': company }, { 'to.id': company }] }) : [], chart(), setting('wipAccounting'), all('tax')])
+  const cs = few(company), until = { date: { $lte: to }, ...own(cs) }
+  const [assets, banks, moved, pf, bl, pays, entries, branches, { byId, cash }, wip, taxes] = await Promise.all([all('asset', { state: { $in: ['Running', 'Closed'] }, ...own(company) }), all('journal'), all('payment', { state: 'Posted', journal: { $ne: null } }), all('proforma', { booked: true, ...until }), all('bill', { booked: true, ...until }), all('payment', { state: 'Posted', ...until }), all('journalEntry', { state: 'Posted', ...until }), cs ? all('interBranch', { state: { $in: ['Confirmed', 'Settled'] }, date: { $lte: to }, $or: [{ 'from.id': { $in: cs } }, { 'to.id': { $in: cs } }] }) : [], chart(), setting('wipAccounting'), all('tax')])
   // Where a line is booked: the account of its product category, else the fixed one, then what the fiscal position puts in its place.
   // ponytail: worked out on every read like the rest of the journal, so changing a category account also moves past entries; store the account on the line if history must stay
   const [items, cats, positions, tags] = (await Promise.all(['chargeMaster', 'productCategory', 'fiscalPosition', 'analyticTag'].map(k => all(k)))).map(ds => new Map(ds.map(d => [d._id, d])))
@@ -117,8 +117,9 @@ export async function journal(to = '9999', company) {
     for (const l of a.schedule || []) if (l.date <= to && l.date <= today()) { post(d, 'asset', l.date, acc('expenseAccount'), s * l.amount, a.name, null, more); post(d, 'asset', l.date, acc('depreciationAccount'), -s * l.amount, a.name, null, more) }
   }
   for (const d of entries) for (const l of d.lines || []) { const acc = byId.get(l.account?.id); if (!acc) continue; const a = round(num(l.debit) - num(l.credit)), more = { analytic: l.analytic?.id, flow: 'Journal entries' }, label = l.description || d.name || d.ref; post(d, 'journalEntry', d.date, acc, a, label, l.partner, more); if (d.reverseOn && d.reverseOn <= to) post(d, 'journalEntry', d.reverseOn, acc, -a, `${label}, reversed`, l.partner, more) }
-  for (const d of branches) { // seen from one branch only: for the whole company these cancel out
-    const mine = d.from.id === company, [own, main, s, other] = mine ? ['branchIn', 'rev', 1, d.to] : ['branchOut', 'cost', -1, d.from], label = d.name || 'Inter-branch'
+  for (const d of branches) { // seen from outside only: between chosen companies these cancel out
+    if (cs.includes(d.from.id) && cs.includes(d.to.id)) continue
+    const mine = cs.includes(d.from.id), [own, main, s, other] = mine ? ['branchIn', 'rev', 1, d.to] : ['branchOut', 'cost', -1, d.from], label = d.name || 'Inter-branch'
     post(d, 'interBranch', d.date, own, s * d.amount, label, { name: other.name }); post(d, 'interBranch', d.date, main, -s * d.amount, label, { name: other.name }); if (d.settledOn && d.settledOn <= to) { post(d, 'interBranch', d.settledOn, 'bank', s * d.amount, 'Settled', { name: other.name }, { flow: 'Branches' }); post(d, 'interBranch', d.settledOn, own, -s * d.amount, 'Settled', { name: other.name }) }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date))
@@ -401,7 +402,7 @@ export function priceOf(item, rules, qty, day, strict = false) {
 // Units of a currency per US dollar on a day: the newest dated rate, else the current one.
 export const rateOn = (c, day) => (c.useFixed && num(c.fixedRate)) || num(c.rates?.filter(r => r.date && r.date <= day).sort((a, b) => b.date.localeCompare(a.date))[0]?.rate) || num(c.rate) || 1
 const DATE = /^\d{4}-\d\d-\d\d$/
-const period = ({ from, to, partner, company }) => { const p = { from: DATE.test(from) ? from : today().slice(0, 4) + '-01-01', to: DATE.test(to) ? to : today(), partner: Number(partner) || null, company: Number(company) || null, f: {} }; if (p.from > p.to) throw new Fail('The start date is after the end date'); return p }
+const period = ({ from, to, partner, company }) => { const p = { from: DATE.test(from) ? from : today().slice(0, 4) + '-01-01', to: DATE.test(to) ? to : today(), partner: Number(partner) || null, company: few(company), f: {} }; if (p.from > p.to) throw new Fail('The start date is after the end date'); return p }
 export async function report(key, query) {
   if (!Object.hasOwn(REPORTS, key)) throw new Fail('Unknown report', 404)
   const p = period(query)

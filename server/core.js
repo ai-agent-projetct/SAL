@@ -15,6 +15,8 @@ const KG = { kg: 1, lb: 0.45359237, t: 1000 }, M3 = { 'm³': 1, 'ft³': 0.028316
 export const kg = x => num(x.weight) * (UNITS[x.weightUnit] ?? KG[x.weightUnit] ?? 1), m3 = x => num(x.volume) * (UNITS[x.volumeUnit] ?? M3[x.volumeUnit] ?? 1)
 const total = (a, f) => round((a || []).reduce((s, x) => s + num(f(x)), 0))
 export const model = k => (Object.hasOwn(MODELS, k) ? MODELS[k] : (() => { throw new Fail('Unknown record type', 404) })())
+// One company or several, as a number, a list or '1,3'. Nothing chosen means all of them: null.
+export const few = v => { const l = String(v ?? '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0); return l.length ? l : null }
 export const link = d => (d ? { id: d._id, name: d.display } : null)
 // Extra rights are ticked on the user record; administrators have them all.
 export const may = (user, right) => user?.role === 'Administrator' || !!user?.rights?.includes(right)
@@ -338,6 +340,7 @@ async function guardCharge(old, d) {
 }
 async function userRules(d, old) {
   d.email = d.email?.toLowerCase()
+  if (d.timezone) try { new Intl.DateTimeFormat('en', { timeZone: d.timezone }) } catch { throw new Fail(`"${d.timezone}" is not a time zone. Use a name like Asia/Dubai.`) }
   if (await col('user').findOne({ email: d.email, _id: { $ne: old?._id ?? -1 } })) throw new Fail('Another user already has this email')
   if (PORTAL_ROLES.includes(d.role)) { if (!d.org) throw new Fail(`Choose the ${d.role.toLowerCase()} this portal account belongs to`); d.rights = [] } else d.org = null
   if (d.companies?.length) { d.company ||= d.companies[0]; if (!d.companies.some(c => c.id === d.company.id)) throw new Fail('The default company must be one of the allowed companies') }
@@ -451,7 +454,7 @@ export function buildQuery(m, { q, named = [], custom = [], domain = {}, company
     if (!f || v === Object(v)) throw new Fail('Unknown filter')
     and.push({ [k]: v })
   }
-  if (company && m.fields.company) and.push({ 'company.id': { $in: [Number(company), null] } })
+  if (few(company) && m.fields.company) and.push({ 'company.id': { $in: [...few(company), null] } })
   return and.length ? { $and: and } : {}
 }
 export async function search(k, opt, user, extra) {

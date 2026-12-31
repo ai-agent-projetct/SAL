@@ -50,6 +50,9 @@ const df = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', ye
 export const money = v => mf.format(+v || 0), number = v => nf.format(+v || 0), compact = v => cf.format(+v || 0)
 let pattern = ''
 export const setDateFormat = f => { pattern = /^(YYYY-MM-DD|DD\/MM\/YYYY|MM\/DD\/YYYY)$/.test(f) ? f : '' }
+let zone
+export const setTimeZone = z => { zone = z || undefined }
+export const stamp = at => new Date(at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: zone })
 export const date = v => (!v ? '' : pattern ? pattern.replace('YYYY', v.slice(0, 4)).replace('MM', v.slice(5, 7)).replace('DD', v.slice(8, 10)) : df.format(new Date(v.slice(0, 10) + 'T00:00Z')))
 export const today = () => new Date().toLocaleDateString('sv')
 export const valueAt = (o, k) => k.split('.').reduce((x, p) => x?.[p], o)
