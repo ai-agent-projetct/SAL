@@ -135,6 +135,7 @@ async function compute(k, d, old) {
   if (k === 'cashRounding' && !(num(d.precision) > 0)) throw new Fail('The rounding precision must be above zero, for example 0.05')
   if (k === 'serialNumber') d.preview = `${(d.prefix || '').replace('{y}', today().slice(0, 4)).replace('{m}', today().slice(5, 7))}${String(num(d.next) || 1).padStart(num(d.size), '0')}`
   if (k === 'accountSequence' && !/\d$/.test(d.code || '')) throw new Fail('The code is the first number to use, for example 6000')
+  if (k === 'currency') { for (const r of d.rates || []) r.perUnit = num(r.rate) ? +(1 / r.rate).toFixed(6) : null; d.updated = (d.rates || []).map(r => r.date).filter(Boolean).sort().at(-1) ?? d.updated ?? null; if (!d.fullName) try { d.fullName = new Intl.DisplayNames('en', { type: 'currency' }).of(d.code || d.name) } catch { /* not a currency code */ } }
   if (k === 'payment') d.words = inWords(d.amount, d.currency?.name)
   if (k === 'org') d.sameVat = d.vat ? (await col('org').find({ vat: d.vat, _id: { $ne: d._id } }, { projection: { name: 1 } }).limit(5).toArray()).map(o => o.name).join(', ') || null : null // as of the last save
   if (k === 'asset') await computeAsset(d, old)
@@ -209,6 +210,9 @@ async function checkTyped(k, d, old) {
   if (k === 'org' && d.name && d.name !== old?.name && await col('org').findOne({ name: { $regex: `^\\s*${esc(d.name.trim())}\\s*$`, $options: 'i' }, _id: { $ne: old?._id ?? -1 } })) throw new Fail(`An organization called ${d.name} already exists`)
   if (k === 'lockDate' && d.date > today()) throw new Fail('A lock date cannot be in the future')
   if (k === 'payment' && d.direction === 'Internal Transfer' && (!d.journal || !d.toJournal || d.journal.id === d.toJournal.id)) throw new Fail('Choose two different bank or cash journals for a transfer')
+  if (k === 'paymentTerm' && d.terms?.length && d.terms.at(-1).dueType !== 'Balance') throw new Fail('The last line of a payment term must be of the type Balance')
+  if (k === 'journalEntry' && d.journal) { const j = await col('journal').findOne({ _id: d.journal.id }), types = j?.allowedTypes || [], ids = (j?.allowedAccounts || []).map(a => a.id); if (types.length || ids.length) for (const l of d.lines || []) if (l.account && !ids.includes(l.account.id) && !types.includes((await col('account').findOne({ _id: l.account.id }))?.accType)) throw new Fail(`${l.account.name} is not allowed in the journal ${j.name}`) }
+  if (k === 'financeReport') sectionValues(d.sections || [], () => 0)
   if (k === 'productSpec' && d.json) try { JSON.parse(d.json) } catch { throw new Fail('The specification is not valid JSON') }
   if (k === 'tax' && d.method === 'Group') { if (!d.children?.length) throw new Fail('Choose the taxes in this group'); if (await col('tax').findOne({ _id: { $in: d.children.map(c => c.id) }, method: 'Group' })) throw new Fail('A group cannot contain another group') }
   for (const f of k === 'tax' ? ['split', 'refundSplit'] : []) if (d[f]?.length) { if (d[f].some(l => !l.account || !(num(l.percent) > 0))) throw new Fail('Give every line of the tax distribution an account and a percentage above zero'); if (Math.abs(total(d[f], l => l.percent) - 100) > 0.01) throw new Fail('The percentages of a tax distribution must add up to 100') }
@@ -224,6 +228,19 @@ async function checkTyped(k, d, old) {
   if (k === 'reportSchedule' && d.sftp && changed('sftp') && (await col('connection').findOne({ _id: d.sftp.id }))?.kind !== LINK.SFTP) throw new Fail(`${d.sftp.name} is not an SFTP connection`)
   const no = k === 'master' ? 'mbl' : k === 'house' && d.directShipment ? 'masterNo' : null
   if (no && d.transportMode === 'AIR' && changed(no)) await checkMawb(k, d, d[no])
+}
+// Works out the sections of a finance report. `base` gives the balance of the accounts a section names; a formula adds and subtracts other sections by code.
+export function sectionValues(sections, base) {
+  const by = new Map(), open = new Set(), done = new Map()
+  for (const s of sections) if (s.code) { if (by.has(s.code)) throw new Fail(`The section code ${s.code} is used twice`); by.set(s.code, s) }
+  const value = s => {
+    if (done.has(s)) return done.get(s); const f = (s.formula || 'sum').trim(), name = s.name || s.code; if (open.has(s)) throw new Fail(`The formula of ${name} leads back to itself`)
+    if (!/^[+-]?\s*\w+(\s*[+-]\s*\w+)*$/.test(f)) throw new Fail(`${name}: a formula is sum, -sum, or section codes with + and - between them, for example INC - EXP`)
+    open.add(s); let v = 0
+    for (const [, sign, word] of f.matchAll(/([+-]?)\s*(\w+)/g)) { if (word !== 'sum' && !by.has(word)) throw new Fail(`${name}: there is no section with the code ${word}`); v += (sign === '-' ? -1 : 1) * (word === 'sum' ? base(s) : value(by.get(word))) }
+    open.delete(s); done.set(s, round(v)); return round(v)
+  }
+  return sections.map(value)
 }
 async function checkMawb(k, d, no) {
   const [, serial, digit] = /^\d{3}-?(\d{7})(\d)$/.exec(no) || []

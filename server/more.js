@@ -19,7 +19,6 @@ const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]/
 // ---------- what new records start with, from Settings ----------
 prepare.push(async (k, d) => {
   if (k === 'quote' && !d.expiryDate) { const n = num(await setting('quoteValidDays')); if (n > 0) d.expiryDate = addDays(today(), n) }
-  if (k === 'proforma' && !d.dueDate) d.dueDate = addDays(d.date || today(), num(await setting('defaultDueDays')) || 30)
   if (['quote', 'proforma', 'bill'].includes(k) && !d.currency) { const c = await setting('companyCurrency'); if (c) d.currency = link(await col('currency').findOne({ $or: [{ code: c }, { name: c }] })) }
 })
 

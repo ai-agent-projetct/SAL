@@ -8,7 +8,18 @@ import { addDays, addMonths, create, link, refreshFin, syncLists, today, update 
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
 export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
-export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh() }
+export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh(); await eighth() }
+async function eighth() { // the accounting configuration now takes part in invoices and reports
+  if (await db.collection('meta').findOne({ _id: 'topup-8' })) return
+  for (const t of await col('paymentTerm').find({ days: { $gte: 0 }, 'terms.0': { $exists: false } }).toArray()) await col('paymentTerm').updateOne({ _id: t._id }, { $set: { terms: [{ dueType: 'Balance', days: t.days }] } })
+  await col('paymentTerm').updateMany({}, { $set: { 'terms.$[l].options': 'days after the invoice date' } }, { arrayFilters: [{ 'l.options': { $in: [null, ''] } }] })
+  await col('currency').updateMany({ autoRate: null }, { $set: { autoRate: true } }); for (const c of await col('currency').find({ fullName: null }).toArray()) await update('currency', c._id, {}, null, { internal: true })
+  const P = ['Income', 'Cost of Revenue', 'Expense'], S = (name, code, kind, formula, more) => ({ name, code, level: 0, scope: 'In the period', kind, formula, byAccount: !!kind, ...more }), all = { scope: 'Up to the end of the period' }
+  const REPORTS = { 'Profit & Loss': { byRange: true, compare: true, byJournal: true, sections: [S('Income', 'INC', P[0], '-sum'), S('Cost of Revenue', 'COS', P[1], 'sum'), S('Gross Profit', 'GRP', null, 'INC - COS'), S('Expenses', 'EXG', P[2], 'sum'), S('Net Profit', 'NEP', null, 'GRP - EXG')] },
+    'Balance Sheet': { sections: [S('Assets', 'AST', 'Asset', 'sum', all), S('Liabilities', 'LIA', 'Liability', '-sum', all), S('Equity', 'EQU', null, 'CAP + EAR'), S('Capital', 'CAP', 'Equity', '-sum', { ...all, level: 1 }), S('Earnings', 'EAR', null, 'INC - COS - EXG', { level: 1 }), S('Income', 'INC', P[0], '-sum', { ...all, level: 2 }), S('Cost of Revenue', 'COS', P[1], 'sum', { ...all, level: 2 }), S('Expenses', 'EXG', P[2], 'sum', { ...all, level: 2 })] } }
+  for (const [name, body] of Object.entries(REPORTS)) for (const r of await col('financeReport').find({ name, 'sections.0': { $exists: false } }).toArray()) await update('financeReport', r._id, body, null, { internal: true })
+  await db.collection('meta').updateOne({ _id: 'topup-8' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
 async function seventh() { // a pro forma is now sent before it is approved, so the sent ones of before were approved already
   if (await db.collection('meta').findOne({ _id: 'topup-7' })) return
   await col('proforma').updateMany({ state: 'Sent', booked: true }, { $set: { state: 'Approved' } })

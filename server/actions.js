@@ -8,6 +8,7 @@ import { LINK, linkFor, trackCarrier } from './links.js'
 import { EXTRA } from './extras.js'
 import { NEWER, priceFor } from './more.js'
 import { guardRecord } from './access.js'
+import { dueFor } from './setup.js'
 import { MORE, keep, checkCredit, eCountryOf, guardStatus, payNow, reach, taxRules } from './features.js'
 
 const open = (k, d, message) => ({ open: `m/${k}/${d._id}`, message: message || `${d.display} created` })
@@ -56,9 +57,8 @@ const invoice = by => async (d, _, user) => {
   return open('proforma', last, warn ? `Created. Note on ${warn.name}: ${warn.invoiceWarnText || 'see the internal notes'}` : groups.size > 1 ? `${groups.size} pro formas created` : undefined)
 }
 export async function invoiceFor(org, cs, by, d, user, extra = {}) {
-  const term = org.paymentTerms ? await get('paymentTerm', org.paymentTerms.id) : null
   const gst = await taxRules(org, d.company), free = gst.gstTax === 'Zero-rated export'
-  const inv = await create('proforma', { customer: link(org), customerAddress: org.address, [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, dueDate: addDays(extra.date || today(), num(org.creditDays) || num(term?.days) || num(await setting('defaultDueDays')) || 30), currency: cs[0].currency, lines: cs.map(c => (free ? { ...LINE(c), tax: null } : LINE(c))), ...gst, ...extra }, user, { internal: true })
+  const inv = await create('proforma', { customer: link(org), customerAddress: org.address, [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, dueDate: await dueFor(org, 'proforma', extra.date || today()), currency: cs[0].currency, lines: cs.map(c => (free ? { ...LINE(c), tax: null } : LINE(c))), ...gst, ...extra }, user, { internal: true })
   for (const c of cs) await update('charge', c._id, { proforma: link(inv) }, user, { internal: true })
   return inv
 }
@@ -71,7 +71,7 @@ const makeBill = by => async (d, _, user) => {
   return open('bill', last, groups.size > 1 ? `${groups.size} bills created` : undefined)
 }
 export async function billFor(org, cs, by, d, user, extra = {}) {
-  const bill = await create('bill', { vendor: link(org), vendorAddress: org.address, chargeFrom: { house: 'House', master: 'Master', job: 'Service Job' }[by], [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, accountingDate: extra.date || today(), dueDate: addDays(extra.date || today(), 30), currency: cs[0]?.currency, lines: cs.map(LINE), ...extra }, user, { internal: true })
+  const bill = await create('bill', { vendor: link(org), vendorAddress: org.address, chargeFrom: { house: 'House', master: 'Master', job: 'Service Job' }[by], [by]: link(d), quote: d.quote, company: d.company, salesAgent: d.salesAgent, accountingDate: extra.date || today(), dueDate: await dueFor(org, 'bill', extra.date || today()), currency: cs[0]?.currency, lines: cs.map(LINE), ...extra }, user, { internal: true })
   for (const c of cs) await update('charge', c._id, { bill: link(bill) }, user, { internal: true })
   return bill
 }

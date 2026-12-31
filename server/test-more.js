@@ -13,6 +13,7 @@ import { analyticBalance, entriesOf, journal, priceOf, report } from './reports.
 import { indexes, seed } from './seed.js'
 import { saveReport } from './jobs.js'
 import { askReset, usePassword } from './reset.js'
+import { dueOn } from './setup.js'
 import { verify } from './core.js'
 import { checkDigit } from '../shared/container.js'
 import { openXlsx, toXlsx } from '../shared/xlsx.js'
@@ -211,6 +212,36 @@ await ok('analytic balance and shipment linked costs', async () => {
   const cost = async p => (await report('chargeWiseCostAnalysis', { from: today(), to: today(), costBasis: 'Bill Date', costBy: 'Creditor', ...p })).rows.find(r => r.name === 'Landlord')?.cost
   const b = await create('bill', { vendor: { id: rent._id }, date: today(), dueDate: today(), lines: [{ description: 'Rent', qty: 2, price: 60, exRate: 1, analytic: at }] }, admin); assert.equal(await analyticBalance(a._id), 500); await act('bill', b, 'post'); near(await analyticBalance(a._id), 380)
   assert.equal(await cost({}), 120); assert.equal(await cost({ linkedOnly: 'Yes' }), undefined); await assert.rejects(cost({ linkedOnly: 'Maybe' }), /not an option/)
+})
+
+await ok('accounting setup: due dates from payment terms', async () => {
+  const at = (options, days, dayOfTheMonth) => dueOn({ terms: [{ dueType: 'Percent', value: 30, days: 0 }, { dueType: 'Balance', options, days, dayOfTheMonth }] }, '2026-01-31')
+  assert.deepEqual([at(null, 15), at('days after the end of the invoice month', 10), at('of the following month', 31), at('of the current month', 5), at('days after the invoice date', 1, 10), at('days after the invoice date', 5, 5)], ['2026-02-15', '2026-02-10', '2026-02-28', '2026-01-31', '2026-02-10', '2026-02-05'])
+  const t = await create('paymentTerm', { name: 'Next month', terms: [{ dueType: 'Balance', days: 5, options: 'of the following month' }] }, admin), c = await create('org', { name: 'Term Test', partyTypes: ['Customer'], paymentTerms: { id: t._id } }, admin)
+  assert.equal((await create('proforma', { customer: c._id, date: '2026-03-20', currency: usd._id, lines: [] }, admin)).dueDate, '2026-04-05'); const v = await create('org', { name: 'Vendor Term Test', partyTypes: ['Vendor'], vendorTerms: { id: t._id } }, admin); assert.equal((await create('bill', { vendor: v._id, date: '2026-03-20', lines: [] }, admin)).dueDate, '2026-04-05'); await assert.rejects(create('paymentTerm', { name: 'Open', terms: [{ dueType: 'Percent', value: 50 }] }, admin), /last line/)
+})
+
+await ok('accounting setup: fiscal positions, category accounts, analytic rules and tags', async () => {
+  const [from, to] = await col('tax').find({ use: 'Sales', rate: { $gt: 0 } }).limit(2).toArray(), land = await create('country', { name: 'Testland' }, admin), group = await create('countryGroup', { name: 'Test region', countries: ['Testland'] }, admin)
+  const [income, abroad] = await Promise.all(['Handling Income', 'Income Abroad'].map(name => create('account', { name, accType: 'Income' }, admin))), cat = await create('productCategory', { name: 'Setup test', income: { id: income._id } }, admin), item = await create('chargeMaster', { name: 'Setup item', category: { id: cat._id } }, admin)
+  const mk = (name, more) => create('fiscalPosition', { name, auto: true, ...more }, admin); await mk('Region', { countryGroup: { id: group._id } }); await mk('Needs VAT', { country: { id: land._id }, vatRequired: true }); const near_ = await mk('Country', { country: { id: land._id }, taxMap: [{ from: { id: from._id }, to: { id: to._id } }], accountMap: [{ from: { id: income._id }, to: { id: abroad._id } }] })
+  const [a, b] = await Promise.all(['Setup A', 'Setup B'].map(name => create('analyticAccount', { name }, admin))), tag = await create('analyticTag', { name: 'Split', distribution: true, shares: [{ account: { id: a._id }, share: 60 }, { account: { id: b._id }, share: 30 }] }, admin)
+  const c = await create('org', { name: 'Fiscal Test', partyTypes: ['Customer'], country: { id: land._id } }, admin); await create('analyticRule', { name: 'Any', product: { id: item._id }, account: { id: b._id } }, admin); await create('analyticRule', { name: 'Closer', product: { id: item._id }, partner: { id: c._id }, account: { id: a._id }, tags: [{ id: tag._id }] }, admin); await create('analyticRule', { name: 'Over', product: { id: item._id }, partner: { id: c._id }, account: { id: b._id }, to: '2020-01-01' }, admin)
+  const make = customer => create('proforma', { customer, date: today(), currency: usd._id, lines: [{ charge: { id: item._id }, qty: 1, price: 100, exRate: 1, tax: { id: from._id } }] }, admin), d = await make(c._id), other = await make(org._id)
+  assert.equal(d.fiscalPosition.id, near_._id); assert.equal(d.lines[0].tax.id, to._id); assert.equal(d.lines[0].analytic.id, a._id); assert.equal(other.lines[0].tax.id, from._id); assert.equal(other.lines[0].analytic.id, b._id)
+  await act('proforma', d, 'approveInvoice'); await act('proforma', other, 'approveInvoice'); const booked = async x => (await entriesOf('proforma', x._id)).filter(e => /Income/.test(e.account)).map(e => [e.account.split(' ').slice(1).join(' '), e.credit])
+  assert.deepEqual(await booked(d), [['Income Abroad', 60], ['Income Abroad', 30], ['Income Abroad', 10]]); assert.deepEqual(await booked(other), [['Handling Income', 100]]); assert.equal(await analyticBalance(a._id), 60); assert.equal(await analyticBalance(b._id), 130)
+})
+
+await ok('accounting setup: finance reports, bank journals, allowed accounts, currencies', async () => {
+  const p = { from: '2000-01-01', to: today() }, by = r => Object.fromEntries(r.rows.filter(x => x.head).map(x => [x.label, x.balance])), id = async name => (await col('financeReport').findOne({ name }))._id, mine = async (name, more) => report('financeReport', { ...p, financeReport: await id(name), ...more })
+  const [pl, bs, std, sheet] = [await mine('Profit & Loss'), await mine('Balance Sheet'), await report('profitLoss', p), await report('balanceSheet', p)].map(by); near(pl['Net Profit'], std['Net Profit']); near(bs.Assets, sheet.Assets); near(bs.Assets, bs.Liabilities + bs.Equity)
+  const r = await mine('Profit & Loss'), kids = r.rows.slice(1, r.rows.findIndex((x, i) => i && x.head)); near(kids.reduce((s, x) => s + x.balance, 0), pl.Income); const sales = await col('journal').findOne({ type: 'Sales' }), only = by(await mine('Profit & Loss', { journal: sales._id })); assert.equal(only['Cost of Revenue'], 0); assert.ok(only.Income > 0)
+  const bad = (sections, why) => assert.rejects(create('financeReport', { name: 'Bad', sections }, admin), why); await bad([{ name: 'A', code: 'A', formula: 'B' }, { name: 'B', code: 'B', formula: 'A' }], /back to itself/); await bad([{ name: 'A', code: 'A', formula: 'X + 1;' }], /a formula is/); await bad([{ name: 'A', code: 'A', formula: 'NOPE' }], /no section/); await bad([{ name: 'A', code: 'A' }, { name: 'B', code: 'A' }], /used twice/)
+  const acc = await create('bankAccount', { name: 'Second Bank', accountNumber: 'TEST-1', makeJournal: true }, admin), j = await col('journal').findOne({ 'bankAccount.id': acc._id }), led = await col('account').findOne({ _id: j.account.id }); assert.equal(j.type, 'Bank'); assert.equal(led.accType, 'Bank'); assert.ok(led.code)
+  await update('bankAccount', acc._id, { holderName: 'Us' }, admin); assert.equal(await col('journal').countDocuments({ 'bankAccount.id': acc._id }), 1)
+  const strict = await create('journal', { name: 'Strict', type: 'Miscellaneous', allowedTypes: ['Expense'] }, admin), e6 = await col('account').findOne({ code: '6000' }), entry = x => create('journalEntry', { name: 'E', date: today(), journal: { id: strict._id }, lines: [{ account: { id: x._id }, debit: 5 }, { account: { id: e6._id }, credit: 5 }] }, admin); await entry(e6); await assert.rejects(entry(led), /not allowed/)
+  const c = await create('currency', { code: 'CHF', name: 'CHF', rates: [{ date: '2026-01-02', rate: 0.8 }, { date: '2026-02-02', rate: 0.9 }] }, admin); assert.deepEqual([c.fullName, c.updated, c.rates[0].perUnit, c.autoRate], ['Swiss Franc', '2026-02-02', 1.25, true])
 })
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

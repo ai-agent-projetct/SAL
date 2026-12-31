@@ -1,6 +1,6 @@
 import { col, db } from './db.js'
 import { MODELS, REPORT_LABELS, REPORT_PARAMS, SAVED_REPORTS, WORKLISTS, listEntries, listLabel } from '../shared/schema.js'
-import { Fail, addDays, buildQuery, num, round, setting, today } from './core.js'
+import { Fail, addDays, buildQuery, num, round, sectionValues, setting, today } from './core.js'
 
 const all = (k, where = {}) => col(k).find(where).sort({ _id: 1 }).toArray()
 const sum = (a, f) => round(a.reduce((s, x) => s + num(f(x)), 0))
@@ -74,6 +74,12 @@ const chart = async () => { const docs = await all('account'); return { byId: ne
 export async function journal(to = '9999', company) {
   const until = { date: { $lte: to }, ...own(company) }
   const [assets, banks, moved, pf, bl, pays, entries, branches, { byId, cash }, wip, taxes] = await Promise.all([all('asset', { state: { $in: ['Running', 'Closed'] }, ...own(company) }), all('journal'), all('payment', { state: 'Posted', journal: { $ne: null } }), all('proforma', { booked: true, ...until }), all('bill', { booked: true, ...until }), all('payment', { state: 'Posted', ...until }), all('journalEntry', { state: 'Posted', ...until }), company ? all('interBranch', { state: { $in: ['Confirmed', 'Settled'] }, date: { $lte: to }, $or: [{ 'from.id': company }, { 'to.id': company }] }) : [], chart(), setting('wipAccounting'), all('tax')])
+  // Where a line is booked: the account of its product category, else the fixed one, then what the fiscal position puts in its place.
+  // ponytail: worked out on every read like the rest of the journal, so changing a category account also moves past entries; store the account on the line if history must stay
+  const [items, cats, positions, tags] = (await Promise.all(['chargeMaster', 'productCategory', 'fiscalPosition', 'analyticTag'].map(k => all(k)))).map(ds => new Map(ds.map(d => [d._id, d])))
+  const homeOf = (d, l, k, main) => { const cat = cats.get(items.get(l.charge?.id)?.category?.id), acc = byId.get(cat?.[k === 'bill' ? 'expense' : 'income']?.id) || ACC[main], swap = positions.get(d.fiscalPosition?.id)?.accountMap?.find(m => byId.get(m.from?.id)?.[0] === acc[0]); return byId.get(swap?.to?.id) || acc }
+  // An analytic tag with a distribution shares the amount between its analytic accounts; what the shares leave has none.
+  const sharesOf = l => { const tag = (l.analyticTags || []).map(t => tags.get(t.id)).find(t => t?.distribution && t.shares?.length); return tag ? tag.shares.map(s => [s.account?.id, num(s.share) / 100]) : [[l.analytic?.id, 1]] }
   const closed = new Map(); if (wip === 'Yes') for (const k of ['house', 'master', 'job']) for (const d of await col(k).find({}, { projection: { closedOn: 1 } }).toArray()) closed.set(k + d._id, d.closedOn || '9999')
   // Money goes to the account of the bank or cash journal; without one, to the main bank account.
   const cashCodes = new Set(['1000', ...[...cash].map(id => byId.get(id)[0])]), purse = new Map(banks.filter(b => cash.has(b.account?.id)).map(b => [b._id, byId.get(b.account.id)])), bankOf = j => purse.get(j?.id) || 'bank', paidWith = new Map(moved.map(p => [p._id, p.journal]))
@@ -82,7 +88,7 @@ export async function journal(to = '9999', company) {
   const entry = (d, k, partner, s, own, main, tax, hold, flow) => { // s = +1 when we are owed, -1 when we owe
     const job = ['house', 'master', 'job'].find(j => d[j]), shut = job && closed.get(job + d[job].id), held = shut && shut > d.date // with WIP accounting, open jobs wait on the balance sheet
     post(d, k, d.date, own, s * d.total, d.ref, partner)
-    for (const l of d.lines || []) { const label = l.charge?.name || l.description || 'Other', more = { analytic: l.analytic?.id }; post(d, k, d.date, held ? hold : main, -s * l.subtotal, label, partner, more); if (held && shut <= to) { post(d, k, shut, hold, s * l.subtotal, `${label}, job closed`, partner, more); post(d, k, shut, main, -s * l.subtotal, label, partner, more) } }
+    for (const l of d.lines || []) { const label = l.charge?.name || l.description || 'Other', home = homeOf(d, l, k, main); let left = round(l.subtotal); const parts = sharesOf(l).map(([analytic, f]) => { const x = f === 1 ? left : round(l.subtotal * f); left = round(left - x); return [analytic, x] }); if (left) parts.push([undefined, left]); for (const [analytic, x] of parts) { const more = { analytic }; post(d, k, d.date, held ? hold : home, -s * x, label, partner, more); if (held && shut <= to) { post(d, k, shut, hold, s * x, `${label}, job closed`, partner, more); post(d, k, shut, home, -s * x, label, partner, more) } } }
     const back = /Note$/.test(d.moveType), apart = new Map(), aside = (ref, x) => { const acc = byId.get(ref?.id); if (acc && x) apart.set(acc, round((apart.get(acc) || 0) + x)) }
     for (const l of d.lines || []) { const t = taxes.find(t => t._id === l.tax?.id), parts = (back && t?.refundSplit?.length ? t.refundSplit : t?.split) || []; let left = num(l.taxAmt); if (parts.length) parts.forEach((p, i) => { const x = i === parts.length - 1 ? left : round(l.taxAmt * p.percent / 100); left = round(left - x); aside(p.account, x) }); else aside(back && t?.refundAccount || t?.account, left) } // taxes with an account of their own
     for (const [acc, x] of apart) post(d, k, d.date, acc, -s * x, 'Tax', partner)
@@ -114,6 +120,7 @@ export async function journal(to = '9999', company) {
 export const analyticBalance = async id => round(sum(await all('analyticItem', { 'account.id': id }), x => x.amount) - net((await journal(today())).filter(e => e.analytic === id && ['Income', 'Expense', 'Cost of Revenue'].includes(e.type))))
 // The journal lines of one document, for its Journal Items tab.
 export const entriesOf = async (k, id) => (await journal()).filter(e => e.open === at(k, { _id: id })).map(({ date, code, account, partner, label, debit, credit }) => ({ date, account: `${code} ${account}`, partner, label, debit, credit }))
+const yearBefore = d => `${+d.slice(0, 4) - 1}${d.slice(4).replace('-02-29', '-02-28')}`
 const net = es => sum(es, e => e.debit - e.credit)
 const pick = (es, p) => es.filter(e => e.date >= p.from && e.date <= p.to && (!p.partner || e.partnerId === p.partner) && (!p.f.analytic || e.analytic === p.f.analytic))
 // The accounts to show: the fixed ones and any other with entries, limited by the report's filters.
@@ -228,9 +235,22 @@ export const REPORTS = {
   async profitLoss(p) {
     const es = pick(await journal(p.to, p.company), p), rows = [], worn = e => e.type === 'Expense' && (e.code === '6300' || /depreciation/i.test(e.account)), v = (keep, s) => round(s * net(es.filter(keep)))
     const add = (label, balance, level, more) => rows.push({ label, balance, level, head: true, ...more }), part = (title, keep, s, level) => { add(title, v(keep, s), level, { shut: true }); for (const r of group(es.filter(keep), e => (e.code === '4000' || e.code === '5000' ? e.label : `${e.code} ${e.account}`), x => ({ balance: round(s * net(x)) })).sort(desc('balance'))) rows.push({ label: r.name, balance: r.balance, level: level + 1 }) }
-    const main = e => e.code === '4000', other = e => e.type === 'Income' && !main(e), cost = e => e.type === 'Cost of Revenue', out = e => e.type === 'Expense', rev = v(main, -1), gross = round(rev - v(cost, 1)), inc = round(rev + v(other, -1))
+    const main = e => e.code === '4000' || (e.type === 'Income' && e.k === 'proforma'), other = e => e.type === 'Income' && !main(e), cost = e => e.type === 'Cost of Revenue', out = e => e.type === 'Expense', rev = v(main, -1), gross = round(rev - v(cost, 1)), inc = round(rev + v(other, -1))
     add('Income', inc, 0); add('Gross Profit', gross, 1); part('Operating Income', main, -1, 2); part('Cost of Revenue', cost, 1, 2); part('Other Income', other, -1, 1); add('Expenses', v(out, 1), 0); part('Expenses', e => out(e) && !worn(e), 1, 1); part('Depreciation', worn, 1, 1); add('Net Profit', round(inc - v(cost, 1) - v(out, 1)), 0)
     return { cols: [C('label', 'Account'), M('balance', 'Balance')], rows, noTotal: true, note: `Gross margin ${pct(gross, rev)}%.` }
+  },
+  async financeReport(p) { // a report put together under Configuration, Account Finance Reports
+    const r = p.f.financeReport && await col('financeReport').findOne({ _id: p.f.financeReport }); if (!r) return { cols: [C('label', 'Section'), M('balance', 'Balance')], rows: [], noTotal: true, note: 'Choose a report above.' }
+    const from = r.byRange ? p.from : `${p.to.slice(0, 4)}-01-01`, only = r.byJournal && p.f.journal && await col('journal').findOne({ _id: p.f.journal }), kinds = new Map((await all('account')).map(a => [a.code, a.accType])), sections = r.sections || []
+    const inside = e => !only || (only.type === 'Sales' ? e.k === 'proforma' && !e.via : only.type === 'Purchase' ? e.k === 'bill' && !e.via : e.via === only.name || e.doc.journal?.id === only._id), es = (await journal(p.to, p.company)).filter(inside)
+    const of = (s, [a, b]) => { const codes = (s.accounts || '').split(/[\s,]+/).filter(Boolean); return !s.kind && !codes.length ? [] : es.filter(e => (s.scope === 'Up to the end of the period' ? e.date <= b : s.scope === 'Before the period' ? e.date < a : e.date >= a && e.date <= b) && (!s.kind || e.type === s.kind || kinds.get(e.code) === s.kind) && (!codes.length || codes.some(c => e.code.startsWith(c)))) }
+    const spans = [['balance', [from, p.to]], ...(r.compare ? [['before', [yearBefore(from), yearBefore(p.to)]]] : [])], got = spans.map(([, span]) => sectionValues(sections, s => net(of(s, span)))), rows = []
+    for (const [i, s] of sections.entries()) {
+      const level = Math.max(0, num(s.level)), sign = /^-\s*sum$/.test((s.formula || '').trim()) ? -1 : 1, sets = spans.map(([, span]) => Map.groupBy(of(s, span), e => `${e.code} ${e.account}`))
+      rows.push({ label: s.name || s.code, head: true, level, shut: !r.expanded, ...Object.fromEntries(spans.map(([key], j) => [key, got[j][i]])) })
+      if (s.byAccount) for (const label of [...new Set(sets.flatMap(m => [...m.keys()]))].sort()) rows.push({ label, level: level + 1, ...Object.fromEntries(spans.map(([key], j) => [key, round(sign * net(sets[j].get(label) || []))])) })
+    }
+    return { name: r.name, asOf: !r.byRange, cols: [C('label', 'Section'), M('balance', r.byRange ? 'Balance' : `As of ${p.to}`), ...(r.compare ? [M('before', 'A year earlier')] : [])], rows, noTotal: true, note: p.f.journal && !r.byJournal ? 'This report does not allow a filter by journal.' : undefined }
   },
   async balanceSheet(p) {
     const es = await journal(p.to, p.company), rows = [], { byId } = await chart(), v = (keep, s) => round(s * net(es.filter(keep)))
@@ -333,8 +353,8 @@ export const REPORTS = {
     return { cols: [C('label', 'Particulars'), M('balance', `As at ${p.to}`), M('before', `As at ${prev}`)], rows, noTotal: true }
   },
   async scheduleIiiProfitLoss(p) {
-    const y = d => `${+d.slice(0, 4) - 1}${d.slice(4).replace('-02-29', '-02-28')}`, es = await journal(p.to, p.company), cols = [[p.from, p.to], [y(p.from), y(p.to)]].map(([a, b]) => es.filter(e => e.date >= a && e.date <= b)), rows = [], v = (f, s) => cols.map(c => round(s * net(c.filter(f)))), add = (label, [balance, before], more) => rows.push({ label, balance, before, ...more }), mix = (a, b, s = 1) => [round(a[0] + s * b[0]), round(a[1] + s * b[1])]
-    const rev = v(e => e.code === '4000', -1), other = v(e => e.type === 'Income' && e.code !== '4000', -1), cost = v(e => e.type === 'Cost of Revenue', 1), exp = v(e => e.type === 'Expense', 1), inc = mix(rev, other), out = mix(cost, exp)
+    const es = await journal(p.to, p.company), cols = [[p.from, p.to], [yearBefore(p.from), yearBefore(p.to)]].map(([a, b]) => es.filter(e => e.date >= a && e.date <= b)), rows = [], v = (f, s) => cols.map(c => round(s * net(c.filter(f)))), add = (label, [balance, before], more) => rows.push({ label, balance, before, ...more }), mix = (a, b, s = 1) => [round(a[0] + s * b[0]), round(a[1] + s * b[1])]
+    const main = e => e.code === '4000' || (e.type === 'Income' && e.k === 'proforma'), rev = v(main, -1), other = v(e => e.type === 'Income' && !main(e), -1), cost = v(e => e.type === 'Cost of Revenue', 1), exp = v(e => e.type === 'Expense', 1), inc = mix(rev, other), out = mix(cost, exp)
     add('I. Revenue from operations', rev, { level: 1 }); add('II. Other income', other, { level: 1 }); add('III. Total income', inc, { head: true }); add('Cost of services', cost, { level: 1 }); add('Other expenses', exp, { level: 1 }); add('IV. Total expenses', out, { head: true }); add('V. Profit before tax', mix(inc, out, -1), { head: true })
     return { cols: [C('label', 'Particulars'), M('balance', `${p.from} to ${p.to}`), M('before', 'Same period, year before')], rows, noTotal: true, note: 'Income tax is not calculated here.' }
   },

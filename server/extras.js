@@ -9,6 +9,7 @@ import { MORE, applyPayment, fetchLegs } from './features.js'
 import { chores } from './jobs.js'
 import { targetActual } from './reports.js'
 import { resetLink } from './reset.js'
+import { dress } from './setup.js'
 
 const set = (k, d, user, patch, note) => update(k, d._id, patch, user, { internal: true, note })
 const say = message => ({ message })
@@ -84,7 +85,7 @@ const addCharges = (k, kind) => async (d, _, user) => {
   const by = ['house', 'master', 'job'].find(x => d[x]), who = d[SIDE[k][1]]; if (!by) throw new Fail('Link this document to a shipment or service job first')
   const job = await get(by, d[by].id), cs = (await col('charge').find({ [by + '.id']: job._id, kind, [k]: null }).toArray()).filter(c => (c.partner?.id ?? (kind === 'revenue' ? job.customer?.id : null)) === who?.id)
   if (!cs.length) throw new Fail(`${job.ref} has no other open charges for ${who?.name || 'this partner'}`)
-  await set(k, d, user, { lines: [...(d.lines || []), ...cs.map(LINE)] }, `${cs.length} charges added from ${job.ref}`); for (const c of cs) await update('charge', c._id, { [k]: link(d) }, user, { internal: true }); return say(`${cs.length} charge${cs.length > 1 ? 's' : ''} added`)
+  await set(k, d, user, { lines: [...(d.lines || []), ...await dress(k, d, cs.map(LINE), user)] }, `${cs.length} charges added from ${job.ref}`); for (const c of cs) await update('charge', c._id, { [k]: link(d) }, user, { internal: true }); return say(`${cs.length} charge${cs.length > 1 ? 's' : ''} added`)
 }
 const refuse = (k, state) => async (d, { reason }, user) => { if (!reason) throw new Fail('Give a reason'); if (d.paid) throw new Fail(`${d.ref} has payments`); await release(k, d, user); await set(k, d, user, { state, rejectReason: reason }, `Rejected: ${reason}`); return say('Rejected, charges released') }
 
@@ -167,7 +168,7 @@ const quote = { async fetchSchedule(q, _, user) {
 export async function readRates(xml, user) {
   const eur = new Map([['EUR', 1], ...[...xml.matchAll(/currency=['"](\w{3})['"] rate=['"]([\d.]+)['"]/g)].map(m => [m[1], +m[2]])]), usd = eur.get('USD'), date = /time=['"](\d{4}-\d\d-\d\d)['"]/.exec(xml)?.[1]; if (!usd || !date) throw new Fail('The rate file could not be read')
   const missing = []; let done = 0
-  for (const c of await col('currency').find({ active: { $ne: false } }).toArray()) { const code = eur.has(c.code) ? c.code : c.name, r = code === 'USD' ? 1 : eur.get(code) / usd; if (!r) { missing.push(c.name); continue } const rate = +r.toFixed(6); await set('currency', c, user, { rate, rates: [{ date, rate }, ...(c.rates || []).filter(x => x.date !== date)] }, `Rate of ${date} from the European Central Bank`); done++ }
+  for (const c of await col('currency').find({ active: { $ne: false }, autoRate: { $ne: false }, useFixed: { $ne: true } }).toArray()) { const code = eur.has(c.code) ? c.code : c.name, r = code === 'USD' ? 1 : eur.get(code) / usd; if (!r) { missing.push(c.name); continue } const rate = +r.toFixed(6); await set('currency', c, user, { rate, rates: [{ date, rate }, ...(c.rates || []).filter(x => x.date !== date)] }, `Rate of ${date} from the European Central Bank`); done++ }
   return `${done} rates of ${date} saved.${missing.length ? ` Not published by the bank, unchanged: ${missing.join(', ')}.` : ''}`
 }
 async function fetchRates(d, _, user) {
