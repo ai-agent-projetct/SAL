@@ -1,6 +1,6 @@
 import { col, db } from './db.js'
 import { MODELS, REPORT_LABELS, REPORT_PARAMS, SAVED_REPORTS, WORKLISTS, listEntries, listLabel } from '../shared/schema.js'
-import { Fail, addDays, buildQuery, few, num, round, sectionValues, setting, today } from './core.js'
+import { Fail, addDays, buildQuery, few, num, payParts, round, sectionValues, setting, today } from './core.js'
 
 const all = (k, where = {}) => col(k).find(where).sort({ _id: 1 }).toArray()
 const sum = (a, f) => round(a.reduce((s, x) => s + num(f(x)), 0))
@@ -78,6 +78,21 @@ const ACC = {
 export const FIXED = new Map(Object.values(ACC).map(a => [a[0], a])), KINDS = { Bank: 'Asset', Receivable: 'Asset', Payable: 'Liability', Tax: 'Liability' }
 // The fixed accounts above plus every other account in the chart, as [code, name, type].
 const chart = async () => { const docs = await all('account'); return { byId: new Map(docs.map(a => [a._id, FIXED.get(a.code) || [a.code || `A${a._id}`, a.name, KINDS[a.accType] || a.accType || 'Expense']])), group: new Map(docs.map(a => [a.code, a.group?.id])), cash: new Set(docs.filter(a => a.accType === 'Bank').map(a => a._id)) } }
+// How the tax of a line is shared out: { account: a reference or nothing for the usual tax account, amount, grid, closing }.
+function taxShares(l, t, note) {
+  const parts = (note && t?.refundSplit?.length ? t.refundSplit : t?.split) || []; let left = num(l.taxAmt)
+  if (!parts.length) return [{ account: note && t?.refundAccount || t?.account, amount: left, grid: t?.taxGrid, closing: t?.closing !== false }]
+  return parts.map((p, i) => { const amount = i === parts.length - 1 ? left : round(l.taxAmt * p.percent / 100); left = round(left - amount); return { account: p.account, amount, grid: p.grid || t.taxGrid, closing: p.closing !== false } })
+}
+// The balance (debit less credit) of each tax account in a period, for the taxes that take part in the closing entry.
+export async function taxToClose(from, to, company) {
+  const taxes = new Map((await all('tax')).map(t => [t._id, t])), { byId } = await chart(), out = new Map()
+  for (const [k, usual] of [['proforma', 'taxOut'], ['bill', 'taxIn']]) for (const d of await all(k, { booked: true, date: { $gte: from, $lte: to }, ...own(company) })) for (const l of d.lines || []) for (const x of taxShares(l, taxes.get(l.tax?.id), sg(d) < 0)) {
+    if (!x.closing || !x.amount) continue
+    const code = (byId.get(x.account?.id) || ACC[usual])[0]; out.set(code, round((out.get(code) || 0) - (k === 'bill' ? -1 : 1) * sg(d) * x.amount))
+  }
+  return [...out].filter(x => x[1])
+}
 export async function journal(to = '9999', company) {
   const cs = few(company), until = { date: { $lte: to }, ...own(cs) }
   const [assets, banks, moved, pf, bl, pays, entries, branches, { byId, cash }, wip, taxes] = await Promise.all([all('asset', { state: { $in: ['Running', 'Closed'] }, ...own(company) }), all('journal'), all('payment', { state: 'Posted', journal: { $ne: null } }), all('proforma', { booked: true, ...until }), all('bill', { booked: true, ...until }), all('payment', { state: 'Posted', ...until }), all('journalEntry', { state: 'Posted', ...until }), cs ? all('interBranch', { state: { $in: ['Confirmed', 'Settled'] }, date: { $lte: to }, $or: [{ 'from.id': { $in: cs } }, { 'to.id': { $in: cs } }] }) : [], chart(), setting('wipAccounting'), all('tax')])
@@ -96,12 +111,12 @@ export async function journal(to = '9999', company) {
     const job = ['house', 'master', 'job'].find(j => d[j]), shut = job && closed.get(job + d[job].id), held = shut && shut > d.date // with WIP accounting, open jobs wait on the balance sheet
     post(d, k, d.date, own, s * d.total, d.ref, partner)
     for (const l of d.lines || []) { const label = l.charge?.name || l.description || 'Other', home = homeOf(d, l, k, main); let left = round(l.subtotal); const parts = sharesOf(l).map(([analytic, f]) => { const x = f === 1 ? left : round(l.subtotal * f); left = round(left - x); return [analytic, x] }); if (left) parts.push([undefined, left]); for (const [analytic, x] of parts) { const more = { analytic }; post(d, k, d.date, held ? hold : home, -s * x, label, partner, more); if (held && shut <= to) { post(d, k, shut, hold, s * x, `${label}, job closed`, partner, more); post(d, k, shut, home, -s * x, label, partner, more) } } }
-    const back = /Note$/.test(d.moveType), apart = new Map(), aside = (ref, x) => { const acc = byId.get(ref?.id); if (acc && x) apart.set(acc, round((apart.get(acc) || 0) + x)) }
-    for (const l of d.lines || []) { const t = taxes.find(t => t._id === l.tax?.id), parts = (back && t?.refundSplit?.length ? t.refundSplit : t?.split) || []; let left = num(l.taxAmt); if (parts.length) parts.forEach((p, i) => { const x = i === parts.length - 1 ? left : round(l.taxAmt * p.percent / 100); left = round(left - x); aside(p.account, x) }); else aside(back && t?.refundAccount || t?.account, left) } // taxes with an account of their own
+    const apart = new Map(), aside = (ref, x) => { const acc = byId.get(ref?.id); if (acc && x) apart.set(acc, round((apart.get(acc) || 0) + x)) }
+    for (const l of d.lines || []) for (const x of taxShares(l, taxes.find(t => t._id === l.tax?.id), /Note$/.test(d.moveType))) aside(x.account, x.amount) // taxes with an account of their own
     for (const [acc, x] of apart) post(d, k, d.date, acc, -s * x, 'Tax', partner)
     post(d, k, d.date, tax, -s * round(d.taxTotal - sum([...apart.values()], x => x)), 'Tax', partner); post(d, k, d.date, 'cents', -s * num(d.rounded), 'Rounding', partner)
     if (num(d.tdsTotal)) { post(d, k, d.date, own, -s * d.tdsTotal, 'TDS withheld', partner); post(d, k, d.date, 'tds', s * d.tdsTotal, 'TDS withheld', partner) }
-    for (const p of d.payments || []) if (p.date <= to) { post(d, k, p.date, bankOf(paidWith.get(p.meta)), s * p.amount, 'Payment', partner, { flow }); post(d, k, p.date, own, -s * p.amount, 'Payment', partner, { via: paidWith.get(p.meta)?.name }) }
+    for (const p of d.payments || []) if (p.date <= to) { post(d, k, p.date, bankOf(paidWith.get(p.meta)), s * p.amount, 'Payment', partner, { flow, via: paidWith.get(p.meta)?.name }); post(d, k, p.date, own, -s * p.amount, 'Payment', partner, { via: paidWith.get(p.meta)?.name }) }
   }
   for (const d of pf) entry(d, 'proforma', d.customer, sg(d), 'ar', 'rev', 'taxOut', 'deferred', 'Customers')
   for (const d of bl) entry(d, 'bill', d.vendor, d.moveType === 'Debit Note' ? 1 : -1, 'ap', 'cost', 'taxIn', 'wip', 'Vendors')
@@ -123,6 +138,13 @@ export async function journal(to = '9999', company) {
     post(d, 'interBranch', d.date, own, s * d.amount, label, { name: other.name }); post(d, 'interBranch', d.date, main, -s * d.amount, label, { name: other.name }); if (d.settledOn && d.settledOn <= to) { post(d, 'interBranch', d.settledOn, 'bank', s * d.amount, 'Settled', { name: other.name }, { flow: 'Branches' }); post(d, 'interBranch', d.settledOn, own, -s * d.amount, 'Settled', { name: other.name }) }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date))
+}
+// Whether a ledger line belongs to one of the journals set up under Configuration.
+const inJournal = (e, j) => (j.type === 'Sales' ? e.k === 'proforma' && !e.via : j.type === 'Purchase' ? e.k === 'bill' && !e.via && (!e.doc.journal || e.doc.journal.id === j._id) : e.via === j.name || (!['proforma', 'bill'].includes(e.k) && e.doc.journal?.id === j._id))
+// The ledger as a report shows it: a journal group leaves out its excluded journals.
+async function ledger(p) {
+  const es = await journal(p.to, p.company), g = p.f.journalGroup && await col('journalGroup').findOne({ _id: p.f.journalGroup }); if (!g?.excluded?.length) return es
+  const out = await all('journal', { _id: { $in: g.excluded.map(j => j.id) } }); return es.filter(e => !out.some(j => inJournal(e, j)))
 }
 // The manual analytic items plus the income and costs booked on one analytic account up to today.
 export const analyticBalance = async id => round(sum(await all('analyticItem', { 'account.id': id }), x => x.amount) - net((await journal(today())).filter(e => e.analytic === id && ['Income', 'Expense', 'Cost of Revenue'].includes(e.type))))
@@ -147,7 +169,7 @@ const fold = (es, p, key, { more = FACTS, subtotal, count } = {}) => [...Map.gro
 // The shipments and jobs behind some documents, for container and route columns.
 const jobsOf = async docs => new Map((await Promise.all(['house', 'master', 'job'].map(async k => (await all(k, { _id: { $in: [...new Set(docs.map(d => d[k]?.id).filter(Boolean))] } })).map(j => [k + j._id, j])))).flat())
 const jobIn = (jobs, d) => ['house', 'master', 'job'].map(k => d[k] && jobs.get(k + d[k].id)).find(Boolean)
-const ofPartner = async (p, codes) => (await journal(p.to, p.company)).filter(e => codes.includes(e.code) && (!p.partner || e.partnerId === p.partner))
+const ofPartner = async (p, codes) => (await ledger(p)).filter(e => codes.includes(e.code) && (!p.partner || e.partnerId === p.partner))
 const partnerLedger = async p => ({ cols: [C('label', 'Partner / document'), C('date', 'Date', 'date'), C('docNo', 'Doc. No.'), C('account', 'Account'), C('journal', 'Journal'), C('note', 'Reference'), C('due', 'Due Date', 'date'), C('match', 'Matching Number'), ...FCY, ...SIDES], rows: fold(await ofPartner(p, { Payable: ['2000'], Receivable: ['1100'] }[p.f.side] || ['1100', '2000']), p, e => e.partner, { subtotal: true }), noTotalOf: ['fcy'] })
 const statement = code => async p => {
   const es = await ofPartner(p, [code]), jobs = await jobsOf(es.map(e => e.doc)), own = e => ['proforma', 'bill'].includes(e.k) && e.label === e.ref // the document itself, not a payment on it
@@ -158,7 +180,10 @@ async function openDocs(k, p) {
   const who = k === 'proforma' ? 'customer' : 'vendor', by = p.partner || p.f.customer
   const docs = (await all(k, { booked: true, date: { $lte: p.to }, ...own(p.company), ...(p.f.salesAgent ? { 'salesAgent.id': p.f.salesAgent } : {}), ...(by ? { [who + '.id']: by } : {}) })).map(d => ({ k, d, who: nm(d[who]), due: round(sg(d) * (d.total - num(d.tdsTotal) - sum((d.payments || []).filter(x => x.date <= p.to), x => x.amount))) }))
   const free = p.f.salesAgent ? [] : (await all('payment', { state: 'Posted', account: null, unallocated: { $gt: 0 }, direction: k === 'proforma' ? 'Receipt' : 'Payment', date: { $lte: p.to }, ...own(p.company), ...(by ? { 'partner.id': by } : {}) })).map(d => ({ k: 'payment', d: { ...d, total: -d.unallocated }, who: nm(d.partner), due: -d.unallocated }))
-  return [...docs, ...free].filter(x => x.due)}
+  // A document with a payment schedule counts part by part, each on its own due date. What was paid by then went to the earliest parts.
+  const parts = x => { const l = x.d.installments || [], s = sg(x.d); if (l.length < 2 || s * x.due <= 0) return [x]; const all = payParts(l, round(sum(l, p => p.amount) - s * x.due)); return all.map(p => ({ ...x, d: { ...x.d, dueDate: p.dueDate, total: p.amount }, due: s * p.due })) }
+  return [...docs.flatMap(parts), ...free].filter(x => x.due)
+}
 const dueDay = (p, d) => ((p.f.basedOn || p.f.dueBasis) === 'Invoice Date' ? d.date : d.dueDate || d.date), lateBy = (p, d) => Math.max(0, Math.round((Date.parse(p.to) - Date.parse(dueDay(p, d))) / 864e5))
 const outstanding = k => async p => ({ asOf: true, cols: [C('who', 'Partner'), C('ref', 'Document'), C('date', 'Date', 'date'), C('dueDate', 'Due date', 'date'), M('total', 'Total'), M('due', 'Outstanding'), N('late', 'Days overdue')], rows: (await openDocs(k, p)).filter(({ d }) => !p.f.overdue || (p.f.overdue === 'Overdue') === lateBy(p, d) > 0).sort((a, b) => a.who.localeCompare(b.who)).map(({ k, d, who, due }) => ({ who, ref: d.ref, date: d.date, dueDate: d.dueDate, total: d.total, due, late: lateBy(p, d), open: at(k, d) })), noTotalOf: ['late'] })
 // Open documents per partner, oldest first. What we owe is negative, as in the ledger.
@@ -207,6 +232,7 @@ export const REPORTS = {
   },  async invoiceVendorBillReport(p) {
     const booked = p.f.dateBasis === 'By booking date', wide = booked ? { ...p, from: '0000', to: '9999' } : p; let [i, b] = await Promise.all([p.f.docKind === 'Vendor bills' ? [] : inPeriod('proforma', wide, { state: { $ne: 'Cancel' } }), p.f.docKind === 'Pro forma invoices' ? [] : inPeriod('bill', wide, { state: { $ne: 'Cancelled' } })])
     if (booked) { const on = new Set((await Promise.all(['house', 'master', 'job'].map(async k => (await inPeriod(k, { ...p, f: {} }, {})).map(d => k + d._id)))).flat()), keep = d => ['house', 'master', 'job'].some(k => d[k] && on.has(k + d[k].id)); i = i.filter(keep); b = b.filter(keep) }
+    const { proformaNo, billNo } = p.f; if (proformaNo || billNo) [i, b] = await Promise.all([proformaNo ? all('proforma', { _id: proformaNo, ...own(p.company) }) : [], billNo ? all('bill', { _id: billNo, ...own(p.company) }) : []]) // a chosen document shows whatever its date
     return { cols: [C('kind', 'Document'), C('ref', 'Number'), C('date', 'Date', 'date'), C('who', 'Partner'), C('ship', 'Shipment / job'), M('untaxed', 'Untaxed'), M('tax', 'Tax'), M('total', 'Total'), M('due', 'Due'), C('state', 'Status')], rows: [...i.map(d => ['proforma', d, d.moveType, d.customer]), ...b.map(d => ['bill', d, d.moveType, d.vendor])].map(([k, d, kind, who]) => ({ kind, ref: d.ref, date: d.date, who: nm(who), ship: (d.house || d.master || d.job)?.name, untaxed: d.untaxed, tax: d.taxTotal, total: d.total, due: d.due, state: d.state, open: at(k, d) })), noTotal: true } },
   async customerStatusReport(p) { const ds = await inPeriod('house', p, {}), states = [...new Set(ds.map(d => d.state))]; return { cols: [C('name', 'Customer'), ...states.map(s => N(s, s)), N('total', 'Total')], rows: group(ds, d => nm(d.customer), g => ({ ...Object.fromEntries(states.map(s => [s, g.filter(d => d.state === s).length])), total: g.length })).sort(desc('total')) } },
   async quoteAnalysisByStatus(p) { // every status change in the period, from the quotes' own history
@@ -256,7 +282,7 @@ export const REPORTS = {
   async financeReport(p) { // a report put together under Configuration, Account Finance Reports
     const r = p.f.financeReport && await col('financeReport').findOne({ _id: p.f.financeReport }); if (!r) return { cols: [C('label', 'Section'), M('balance', 'Balance')], rows: [], noTotal: true, note: 'Choose a report above.' }
     const from = r.byRange ? p.from : `${p.to.slice(0, 4)}-01-01`, only = r.byJournal && p.f.journal && await col('journal').findOne({ _id: p.f.journal }), kinds = new Map((await all('account')).map(a => [a.code, a.accType])), sections = r.sections || []
-    const inside = e => !only || (only.type === 'Sales' ? e.k === 'proforma' && !e.via : only.type === 'Purchase' ? e.k === 'bill' && !e.via : e.via === only.name || e.doc.journal?.id === only._id), es = (await journal(p.to, p.company)).filter(inside)
+    const es = (await ledger(p)).filter(e => !only || inJournal(e, only))
     const of = (s, [a, b]) => { const codes = (s.accounts || '').split(/[\s,]+/).filter(Boolean); return !s.kind && !codes.length ? [] : es.filter(e => (s.scope === 'Up to the end of the period' ? e.date <= b : s.scope === 'Before the period' ? e.date < a : e.date >= a && e.date <= b) && (!s.kind || e.type === s.kind || kinds.get(e.code) === s.kind) && (!codes.length || codes.some(c => e.code.startsWith(c)))) }
     const spans = [['balance', [from, p.to]], ...(r.compare ? [['before', [yearBefore(from), yearBefore(p.to)]]] : [])], got = spans.map(([, span]) => sectionValues(sections, s => net(of(s, span)))), rows = []
     for (const [i, s] of sections.entries()) {
@@ -280,14 +306,19 @@ export const REPORTS = {
     return { asOf: true, cols: [C('label', 'Account'), M('balance', `As of ${p.to}`)], rows, noTotal: true }
   },
   async trialBalance(p) {
-    const es = await journal(p.to, p.company), up = x => Math.max(0, x), shown = new Set((await accounts(p, es)).map(a => a[0]))
+    const es = await ledger(p), up = x => Math.max(0, x), shown = new Set((await accounts(p, es)).map(a => a[0]))
     return { cols: [C('label', 'Account'), M('openDebit', 'Opening Debit'), M('openCredit', 'Opening Credit'), M('debit', 'Debit'), M('credit', 'Credit'), M('closeDebit', 'Closing Debit'), M('closeCredit', 'Closing Credit')], rows: fold(es.filter(e => shown.has(e.code)), p, e => `${e.code} ${e.account}`, { more: () => ({}) }).map(({ start, balance, ...r }) => (r.head ? { ...r, code: r.label.split(' ')[0], close: balance, openDebit: up(start), openCredit: up(-start), closeDebit: up(balance), closeCredit: up(-balance) } : r)) }
   },
   async generalLedger(p) {
-    const es = await journal(p.to, p.company), shown = new Set((await accounts(p, es)).map(a => a[0]))
+    const es = await ledger(p), shown = new Set((await accounts(p, es)).map(a => a[0]))
     return { cols: [C('label', 'Account / entry'), C('date', 'Date', 'date'), C('narration', 'Label'), C('note', 'Communication'), C('partner', 'Partner'), ...FCY, ...SIDES], rows: fold(es.filter(e => shown.has(e.code) && (!p.partner || e.partnerId === p.partner)), p, e => `${e.code} ${e.account}`), noTotalOf: ['fcy'] }
   },
   async taxReport(p) { // base and tax of sales and purchases per tax, then what is due
+    if (p.f.taxBy === 'Tax Grid') {
+      const taxes = new Map((await all('tax')).map(t => [t._id, t])), grids = new Map(), add = (grid, x) => grids.set(grid || 'No tax grid', round((grids.get(grid || 'No tax grid') || 0) + x))
+      for (const k of ['proforma', 'bill']) for (const d of await inPeriod(k, p, { booked: true })) for (const l of d.lines || []) { const t = taxes.get(l.tax?.id); if (!t) continue; add(t.baseGrid, sg(d) * num(l.subtotal)); for (const x of taxShares(l, t, sg(d) < 0)) add(x.grid, sg(d) * x.amount) }
+      return { cols: [C('label', 'Tax Grid'), M('balance', 'Balance')], rows: [...grids].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([label, balance]) => ({ label, balance })), noTotal: true }
+    }
     const rates = new Map((await all('tax')).map(t => [t._id, t])), rows = [], part = (title, g, k) => { const t = sum(g, r => r[k]); rows.push({ label: title, head: true, shut: true, balance: t }, ...g.map(r => ({ label: r.name, level: 1, balance: r[k] }))); return t }
     const side = async k => group((await inPeriod(k, p, { booked: true })).flatMap(d => (d.lines || []).map(l => ({ ...l, s: sg(d) }))), l => l.tax?.name || 'No tax', g => ({ base: sum(g, l => l.s * l.subtotal), tax: sum(g, l => l.s * (l.taxAmt ?? round(l.subtotal * num(rates.get(l.tax?.id)?.rate) / 100))) })), out = await side('proforma'), into = await side('bill')
     part('VAT on Sales and all other Outputs (Base)', out, 'base'); part('VAT on Expenses and all other Inputs (Base)', into, 'base'); const a = part('VAT on Sales and all other Outputs (Tax)', out, 'tax'), b = part('VAT on Expenses and all other Inputs (Tax)', into, 'tax')

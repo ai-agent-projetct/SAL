@@ -10,7 +10,7 @@ import { chargeListAction, importRows, runAction } from './actions.js'
 import { behind, dashboard, dropFavourite, saveFavourite } from './dash.js'
 import { actionCentre, analyticBalance, entriesOf, flow, report, targets } from './reports.js'
 import { applyGroups, guardRecord, limited } from './access.js'
-import { languageOf, printWord, wordReports } from './more.js'
+import { closeTaxes, languageOf, printWord, wordReports } from './more.js'
 import { saveReport, startJobs } from './jobs.js'
 import { openApi } from './openapi.js'
 import { askReset, usePassword } from './reset.js'
@@ -167,6 +167,7 @@ app.get('/api/actions', async (req, res) => res.json(await actionCentre(req.user
 app.get('/api/openapi.json', (req, res) => res.json(openApi(`${req.protocol}://${req.get('host')}`)))
 
 app.get('/api/report/:key', async (req, res) => res.json(await report(req.params.key, req.query)))
+app.post('/api/report/taxReport/close', async (req, res) => { creatable(req, 'journalEntry'); res.json(await closeTaxes(req.body || {}, req.user)) })
 // Keeps the report as a file under ETL, Download Report.
 app.post('/api/report/:key/save', async (req, res) => { const { format, ...q } = req.body || {}, d = await saveReport(req.params.key, q, req.user, format); res.json({ open: `m/downloadReport/${d._id}`, message: 'Saved under ETL, Download Report' }) })
 app.get('/api/dash/target', async (req, res) => res.json(await targets(few(req.query.company), /^\d{4}-\d\d$/.test(req.query.month) ? req.query.month : null)))

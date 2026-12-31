@@ -17,7 +17,7 @@ export function useLoad(fn, deps) {
 }
 
 // The payment page of the provider sends the customer back to a plain address.
-const back = /^\?(paid|invoice)=(\d+)$/.exec(location.search); if (back) history.replaceState(null, '', `/#/invoice/${back[2]}${back[1] === 'paid' ? '?paid=1' : ''}`)
+const back = /^\?(paid|invoice|request)=(\d+)$/.exec(location.search); if (back) history.replaceState(null, '', `/#/${back[1] === 'request' ? 'request' : 'invoice'}/${back[2]}${back[1] === 'paid' ? '?paid=1' : ''}`)
 // ---------- hash router with an unsaved-changes guard ----------
 let guard = null, current = location.hash
 export const setGuard = fn => { guard = fn }

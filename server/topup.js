@@ -8,7 +8,22 @@ import { addDays, addMonths, create, link, refreshFin, syncLists, today, update 
 
 const ACCOUNTS = [['1010', 'Petty Cash', 'Bank'], ['1500', 'Fixed Assets', 'Asset'], ['1510', 'Accumulated Depreciation', 'Asset'], ['1600', 'Deferred Expenses', 'Asset'], ['6300', 'Depreciation', 'Expense']], LATER = [['6900', 'Cash Rounding', 'Expense']]
 export const settingRow = ([code, area, name, value, description = 'Enter Yes or No.']) => ({ code, area, name, value, description })
-export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh(); await eighth(); await ninth() }
+export async function topUp() { await masters(); await second(); await third(); await fourth(); await fifth(); await sixth(); await seventh(); await eighth(); await ninth(); await tenth() }
+async function tenth() { // tax closing, numbers of credit notes, operations made by hand, and carrier agents as organizations
+  if (await db.collection('meta').findOne({ _id: 'topup-10' })) return
+  const who = { name: 'Portlane setup' }, add = (k, body) => create(k, body, who, { internal: true, quiet: true, bulk: true })
+  await col('journal').updateMany({ creditSequence: null }, { $set: { creditSequence: true } }); await col('tax').updateMany({ closing: null }, { $set: { closing: true } })
+  for (const f of ['split', 'refundSplit']) await col('tax').updateMany({ [f + '.0']: { $exists: true } }, { $set: { [f + '.$[l].closing']: true } }, { arrayFilters: [{ 'l.closing': null }] })
+  await col('etlRun').updateMany({ ranOn: null }, [{ $set: { ranOn: '$createdAt' } }])
+  if (!await col('account').findOne({ code: '2110' })) await add('account', { code: '2110', name: 'Tax Due', accType: 'Liability', group: link(await col('accountGroup').findOne({ prefix: '2' })) })
+  if (!await col('paymentTerm').findOne({ 'terms.1': { $exists: true } })) await add('paymentTerm', { name: '30% now, balance in 60 days', note: '30% is due now and the rest within 60 days', terms: [{ dueType: 'Percent', value: 30, days: 0, options: 'days after the invoice date' }, { dueType: 'Balance', days: 60, options: 'days after the invoice date' }] })
+  for (const a of await col('carrierAgent').find().toArray()) { // the old list stays in the database, unused
+    const old = await col('org').findOne({ name: a.name }), org = old || await add('org', { name: a.name, kind: 'Company', partyTypes: ['Carrier Agent'], freightCarrier: a.carrier, email: a.email, phone: a.phone, state: 'Draft' })
+    if (old && !old.partyTypes?.includes('Carrier Agent')) await col('org').updateOne({ _id: old._id }, { $addToSet: { partyTypes: 'Carrier Agent' }, $set: { freightCarrier: old.freightCarrier || a.carrier } })
+    for (const k of ['house', 'master', 'job']) await col(k).updateMany({ 'carrierAgent.id': a._id, 'carrierAgent.name': a.name }, { $set: { carrierAgent: link(org) } })
+  }
+  await db.collection('meta').updateOne({ _id: 'topup-10' }, { $set: { at: new Date().toISOString() } }, { upsert: true })
+}
 async function ninth() { // schedules with times, address types and who was invoiced or billed
   if (await db.collection('meta').findOne({ _id: 'topup-9' })) return
   const day = /^\d{4}-\d\d-\d\d$/, types = LISTS.addressType

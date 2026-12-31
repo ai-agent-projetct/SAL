@@ -7,10 +7,10 @@ import { inWords } from '../shared/words.js'
 import { guardRecord } from './access.js'
 import { ACTIONS, findRel, importRows } from './actions.js'
 import { col, db } from './db.js'
-import { Fail, addDays, chat, cleanFields, create, get, link, may, now, num, prepare, remove, round, setting, today, update } from './core.js'
+import { Fail, addDays, chat, cleanFields, create, few, get, link, may, now, num, prepare, remove, round, setting, today, update } from './core.js'
 import { fill, sample } from './docx.js'
 import { keep, payNow } from './features.js'
-import { FIXED, priceOf } from './reports.js'
+import { FIXED, priceOf, taxToClose } from './reports.js'
 import { resetLink } from './reset.js'
 
 const set = (k, d, user, patch, note) => update(k, d._id, patch, user, { internal: true, note }), say = (message, more) => ({ message, ...more }), many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
@@ -74,13 +74,13 @@ async function rowsToRun({ d, child }, data) {
   return { rows, known, skipped: all - rows.length }
 }
 const mapping = {
-  async runImport(d, _, user) {
+  async runImport(d, _, user, op) { // op: an operation made by hand, which then holds the result
     const data = scanned(d), made = [], problems = [], errors = []; let created = 0, updated = 0, skipped = 0
     for (const x of await family(d)) {
       const { rows, known: fits, skipped: left } = await rowsToRun(x, data), k = x.d.model, r = await importRows(k, rows.map(y => y.r), user, doc => made.push({ k, id: doc._id }), fits), known = new Map(); created += r.created; updated += r.updated; skipped += left
       for (const e of r.errors) { const [, i, text] = /^Row (\d+): (.*)$/s.exec(e), { r: row, n } = rows[i - 1], why = await problemsOf(MODELS[k], row, n, known, fits.has(row)); problems.push(...(why.length ? why : [{ row: n, field: null, value: null, problem: text }]).map(p => ({ ...p, problem: x.child ? `${x.d.name}: ${p.problem}` : p.problem }))); errors.push(`Row ${n}: ${text}`) }
     }
-    const run = await create('etlRun', { name: `${d.name} run`, mapping: link(d), model: d.model, created, updated, skipped, failed: errors.length, errors: errors.join('\n'), problems }, user, { internal: true })
+    const result = { model: d.model, created, updated, skipped, failed: errors.length, errors: errors.join('\n'), problems, ranOn: now() }, run = op ? await set('etlRun', op, user, result, 'Executed') : await create('etlRun', { name: `${d.name} run`, mapping: link(d), ...result }, user, { internal: true })
     await col('etlRun').updateOne({ _id: run._id }, { $set: { data: made } }) // what Revoke Data deletes
     await set('mapping', d, user, { state: 'Imported', problems }, `${created} records imported, ${updated} updated`); return say([`${created} imported`, updated && `${updated} updated`, skipped && `${skipped} skipped`, `${errors.length} failed`].filter(Boolean).join(', '), { open: `m/etlRun/${run._id}` })
   },
@@ -109,7 +109,11 @@ const etlTemplate = {
   },
   downloadTemplate: async d => { if (!d.fields?.length && !d.model) throw new Fail('Choose a Model first'); return file(`${d.name} template.csv`, [d.fields?.length ? d.fields.map(x => x.source) : typed(MODELS[d.model]).map(f => f.label)]) },
 }
-const etlRun = { async revokeRun(d, _, user) {
+prepare.push((k, d) => { if (k !== 'etlRun') return; if (!d.mapping) throw new Fail('Choose a mapping'); d.name ||= `${d.mapping.name} run` })
+const etlRun = { async executeRun(d, _, user) {
+  if (!d.mapping) throw new Fail('Choose a mapping first'); const { n } = await col('etlRun').findOneAndUpdate({ _id: d._id, ranOn: null, busy: { $ne: true } }, { $set: { busy: true } }).then(x => ({ n: !!x })); if (!n) throw new Fail('This operation is already running', 409)
+  try { return await mapping.runImport(await get('mapping', d.mapping.id), {}, user, d) } finally { await col('etlRun').updateOne({ _id: d._id }, { $unset: { busy: 1 } }) }
+}, async revokeRun(d, _, user) {
   const left = [], kept = []; let n = 0; if (!Array.isArray(d.data)) throw new Fail('This import was made before Revoke Data existed: its records are not known')
   for (const x of [...d.data].reverse()) { // the last one first, because later records may use earlier ones
     const doc = await col(x.k).findOne({ _id: x.id }); if (!doc) continue
@@ -197,6 +201,17 @@ const proforma = {
   },
   async voidPayment(d, _, user) { await set('proforma', d, user, { authorised: null, authorisedOn: null, authorisedRef: null }, `${d.authorised} released`); return say('The reserved amount was released') },
 }
+// Moves the tax of a period from the tax accounts to one account with what is due. The entry starts as a draft for the accountant to post.
+export async function closeTaxes({ from, to, company }, user) {
+  const day = /^\d{4}-\d\d-\d\d$/, cs = few(company), one = cs?.length === 1 ? cs[0] : null; if (!day.test(from) || !day.test(to) || to < from) throw new Fail('Choose a period first')
+  if (!one && await col('company').countDocuments() > 1) throw new Fail('Choose one company at the top of the page first. Each company closes its own taxes.')
+  for (const e of await col('journalEntry').find({ closesFrom: { $lte: to }, closesTo: { $gte: from }, state: { $ne: 'Cancelled' }, ...(one && { 'company.id': one }) }).toArray()) if (!await reversed(e)) throw new Fail(`${e.ref} already closes the taxes from ${e.closesFrom} to ${e.closesTo}. Cancel or reverse it first.`, 409)
+  const rows = await taxToClose(from, to, one ? [one] : null); if (!rows.length) throw new Fail('There is no tax to close in this period')
+  const due = await col('account').findOne({ code: '2110' }), accounts = new Map((await col('account').find({ code: { $in: rows.map(r => r[0]) } }).toArray()).map(a => [a.code, a])), lost = rows.find(r => !accounts.has(r[0])); if (!due || lost) throw new Fail(`Add the account ${due ? lost[0] : '2110 Tax Due'} to the chart of accounts first`)
+  const line = (a, x) => ({ account: link(a), description: `Taxes ${from} to ${to}`, debit: x < 0 ? -x : 0, credit: x > 0 ? x : 0 }), net = round(rows.reduce((s, r) => s + r[1], 0)) // x is the balance to take away
+  const e = await create('journalEntry', { name: `Tax closing ${from} to ${to}`, date: to, company: one ? { id: one } : null, journal: link(await col('journal').findOne({ type: 'Miscellaneous' })), closesFrom: from, closesTo: to, lines: [...rows.map(([code, x]) => line(accounts.get(code), x)), ...(net ? [line(due, -net)] : [])] }, user, { internal: true })
+  return say(`${e.ref} created as a draft. Check it, then post it.`, { open: `m/journalEntry/${e._id}` })
+}
 const reversed = d => col('journalEntry').findOne({ 'reversalOf.id': d._id, state: { $ne: 'Cancelled' } })
 const journalEntry = {
   async reverseEntry(d, { date, reason }, user) {
@@ -225,9 +240,14 @@ export async function languageOf(user) {
   const l = user.language && await col('language').findOne({ _id: user.language.id, active: true }); return l ? { id: l._id, code: l.isoCode || l.code, rtl: l.direction === 'Right-to-Left', words: Object.fromEntries((l.words || []).filter(w => w.en && w.text).map(w => [w.en, w.text])) } : null
 }
 
+// The link opens the vendor portal, so say so when this vendor cannot get in yet.
+const vendorLink = async (d, path, title, text) => { const v = d.vendor && await get('org', d.vendor.id); return say('Link ready', { link: { path, title, text: `${text}${v?.vendorPortal ? '' : ` ${v?.name || 'This vendor'} has no vendor portal access yet: turn it on in the organization first.`}` } }) }
+
 export const NEWER = {
   emailTemplate,
   user: { resetLink },
+  vendorBillRequest: { uploadLink: d => vendorLink(d, `/?request=${d._id}`, `Upload link for ${d.ref}`, 'The vendor signs in to the portal and lands on the form to send the bill for this request.') },
+  bill: { shareBill: d => vendorLink(d, '/', `Bill ${d.ref}`, 'The vendor signs in to the portal and finds this bill, with what is paid and still open, under Your bills with us.') },
   mapping, etlTemplate, etlRun, docReport, proforma, journalEntry, chargeMaster: { makeVariants }, quote: { applyPrices, directAccept }, language: { activateLanguage },
   ...Object.fromEntries(['house', 'master', 'job'].map(k => [k, { sendCostSheet: costSheet(k) }])),
 }

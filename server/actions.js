@@ -54,7 +54,8 @@ const invoice = by => async (d, _, user) => {
   if (stop) throw new Fail(`${stop.name} cannot be invoiced: ${stop.invoiceWarnText || 'see the internal notes'}`)
   let last
   for (const org of orgs) last = await invoiceFor(org, groups.get(org._id), by, d, user)
-  return open('proforma', last, warn ? `Created. Note on ${warn.name}: ${warn.invoiceWarnText || 'see the internal notes'}` : groups.size > 1 ? `${groups.size} pro formas created` : undefined)
+  const notes = [...(warn ? [[warn.name, warn.invoiceWarnText || 'see the internal notes']] : []), ...(await col('chargeMaster').find({ _id: { $in: charges.map(c => c.charge?.id).filter(Boolean) }, warnText: { $nin: [null, ''] } }).toArray()).map(c => [c.name, c.warnText])]
+  return open('proforma', last, notes.length ? `Created. ${notes.map(([name, text]) => `Note on ${name}: ${text}`).join('. ')}` : groups.size > 1 ? `${groups.size} pro formas created` : undefined)
 }
 export async function invoiceFor(org, cs, by, d, user, extra = {}) {
   const gst = await taxRules(org, d.company), free = gst.gstTax === 'Zero-rated export'
@@ -132,7 +133,8 @@ const changeStatus = k => async (d, p, user) => {
 
 async function tariffLines(q, kinds) {
   const out = []
-  const on = { ...q, carrier: q.carrier || q.shippingLine || q.airline }
+  const on = { ...q, carrier: q.carrier || q.shippingLine || q.airline }, rates = new Map((await col('currency').find().toArray()).map(c => [c._id, num(c.rate)])), into = q.currency ? num(q.exRate) || rates.get(q.currency.id) || 1 : 1
+  const turned = (x, cur) => { const from = cur ? rates.get(cur.id) || 1 : into; return from === into ? x : { ...x, rate: round(num(x.rate) * into / from) } } // a tariff in another currency, by the current rates
   const match = t => ['transportMode', 'shipmentType', 'cargoType'].every(f => !t[f] || t[f] === q[f]) && ['originPort', 'destinationPort', 'origin', 'destination', 'carrier', 'serviceJobType'].every(f => !t[f] || t[f].id === on[f]?.id) && (t.type !== 'Service Job' || !!q.serviceJobType)
   for (const kind of kinds) {
     const all = (await col(kind === 'buy' ? 'buyTariff' : 'sellTariff').find().toArray()).filter(t => match(t) && (kind === 'buy' || !t.customer || t.customer.id === q.customer?.id))
@@ -140,7 +142,7 @@ async function tariffLines(q, kinds) {
     // Weight bands: the band that holds the chargeable weight counts. A minimum replaces a smaller amount.
     const fits = c => c.active !== false && (!c.containerTypes?.length || c.containerTypes.some(t => boxes.includes(t.id))) && (!num(c.weightFrom) || kg >= c.weightFrom) && (!num(c.weightTo) || kg <= c.weightTo) && (!c.from || c.from <= today()) && (!c.to || c.to >= today())
     const least = (basis, rate, c) => { const units = c.containerTypes?.length && ['Container', 'TEU'].includes(basis) ? unitsFor({ containers: q.containers.filter(x => c.containerTypes.some(t => t.id === x.type?.id)) }, basis) : unitsFor(q, basis); return num(c.minAmount) > units * num(rate) ? { units: 1, rate: c.minAmount, note: [`Minimum ${c.minAmount}`, c.note].filter(Boolean).join('. ') } : { units, rate, note: c.note } }
-    for (const t of all) for (const c of t.charges || []) if (fits(c)) out.push({ kind, charge: c.charge, basis: c.basis, vendor: t.vendor, carrier: t.carrier, serviceType: t.serviceType, ...least(c.basis, c.rate, c) })
+    for (const t of all) for (const c of t.charges || []) if (fits(c)) out.push({ kind, charge: c.charge, basis: c.basis, vendor: t.vendor, carrier: t.carrier, serviceType: t.serviceType, ...turned(least(c.basis, c.rate, c), c.currency || t.currency) })
     if (on.carrier) for (const c of await col('carrierCharge').find({ 'carrier.id': on.carrier.id, active: true }).toArray()) if (['transportMode', 'shipmentType'].every(f => !c[f] || c[f] === q[f]) && fits(c) && num(c[kind])) out.push({ kind, charge: c.charge, basis: c.basis, carrier: c.carrier, vendor: null, ...least(c.basis, c[kind], c) })  }
   return out
 }
@@ -156,7 +158,7 @@ const fetchTariff = kind => async (q, _, user) => {
   return { message: `${found.length} ${kind} rates applied` }
 }
 const group = (k, key, keyOf, merge) => async (d, _, user) => {
-  const rows = [...Map.groupBy(d[key] || [], keyOf).values()].map(merge)
+  const some = (d[key] || []).some(l => l.similar), rows = [...Map.groupBy(d[key] || [], (l, i) => (some && !l.similar ? `own line ${i}` : keyOf(l))).values()].map(g => (g.length > 1 ? merge(g) : g[0])) // when lines are ticked, only those are grouped
   if (rows.length === (d[key] || []).length) throw new Fail('There are no similar charges to group')
   await set(k, d, user, { [key]: rows }, 'Similar charges grouped'); return { message: `Grouped into ${rows.length} lines` }
 }
@@ -471,7 +473,7 @@ async function act(k, id, key, params, user) {
 export async function chargeListAction(key, by, id, kind, user) {
   if (!['house', 'master', 'job'].includes(by) || !['revenue', 'cost'].includes(kind)) throw new Fail('Open the charges from a shipment or job first')
   const d = await get(by, id), have = new Set((await col('charge').find({ [by + '.id']: d._id, kind }).toArray()).map(c => c.charge?.id)); let rows = []
-  if (key === 'fetchTariff') rows = (await tariffLines(d, [kind === 'cost' ? 'buy' : 'sell'])).map(t => ({ charge: t.charge, basis: t.basis, units: t.units, rate: t.rate, partner: kind === 'cost' ? t.vendor : d.customer }))
+  if (key === 'fetchTariff') rows = (await tariffLines({ ...d, currency: null }, [kind === 'cost' ? 'buy' : 'sell'])).map(t => ({ charge: t.charge, basis: t.basis, units: t.units, rate: t.rate, partner: kind === 'cost' ? t.vendor : d.customer }))
   else if (key === 'fetchFromQuote') { if (!d.quote) throw new Fail('This record has no quote'); rows = ((await get('quote', d.quote.id)).charges || []).filter(c => c.include !== false).map(c => ({ charge: c.charge, description: c.description, basis: c.basis, units: c.units, ppcc: c.ppcc, rate: kind === 'cost' ? c.buy : c.sell, partner: kind === 'cost' ? c.creditor : d.customer })) } else throw new Fail('Unknown action')
   rows = rows.filter(r => num(r.rate) && !have.has(r.charge?.id)); if (!rows.length) throw new Fail('No new charges to add')
   for (const r of rows) await create('charge', { ...r, kind, [by]: link(d) }, user, { internal: true, quiet: true })

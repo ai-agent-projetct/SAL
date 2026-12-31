@@ -7,13 +7,15 @@ import { importRows, runAction } from './actions.js'
 import { buildQuery, create, few, get, model, search, today, addDays, update } from './core.js'
 import { close, col, connect, db } from './db.js'
 import { fill, sample, unzip, zip } from './docx.js'
-import { languageOf, printWord, wordReports } from './more.js'
+import { closeTaxes, languageOf, printWord, wordReports } from './more.js'
 import { canSave, payDummy, savedFor } from './pay.js'
 import { analyticBalance, entriesOf, journal, priceOf, report } from './reports.js'
 import { indexes, seed } from './seed.js'
+import { topUp } from './topup.js'
 import { saveReport } from './jobs.js'
 import { askReset, usePassword } from './reset.js'
-import { dueOn } from './setup.js'
+import { dueOn } from './core.js'
+import './setup.js'
 import { readTalk, sayIn, startTalk, talksOf } from './talk.js'
 import { verify } from './core.js'
 import { checkDigit } from '../shared/container.js'
@@ -327,6 +329,47 @@ await ok('top bar: chats stay private, channels are open, several companies, pre
 
   const act = await create('activity', { name: 'Call the agent', assignedTo: a._id, dueDate: addDays(today(), -1) }, a), list = f => col('activity').countDocuments(buildQuery(MODELS.activity, { named: ['My Activities', f] }, a)); assert.ok(act)
   assert.ok(await list('Overdue') >= 1); assert.equal(await list('Overdue') + await list('Due Today') + await list('Upcoming'), await list('Open'))
+})
+
+await ok('payment terms in parts, notes in the invoice series, journal groups, tax closing, tariffs in another currency', async () => {
+  const mk = (k, b) => create(k, b, admin, { internal: true }), [cust, vend] = await Promise.all(['Customer', 'Vendor'].map(t => col('org').findOne({ partyTypes: t }))), company = await mk('company', { name: 'Closing Co', code: 'CLO' }), co = { id: company._id }, d0 = today().slice(0, 8) + '01'
+  const term = await mk('paymentTerm', { name: 'Parts', terms: [{ dueType: 'Percent', value: 30, days: 0, options: 'days after the invoice date' }, { dueType: 'Fixed Amount', value: 100, days: 10, options: 'days after the invoice date' }, { dueType: 'Balance', days: 60, options: 'days after the invoice date' }] })
+  await assert.rejects(create('paymentTerm', { name: 'Bad', terms: [{ dueType: 'Percent', value: 80 }, { dueType: 'Percent', value: 30 }, { dueType: 'Balance' }] }, admin), /100/)
+  const tax = await mk('tax', { name: 'Closing 10', rate: 10, use: 'Sales', baseGrid: '1', taxGrid: '2' }), p = await mk('proforma', { customer: { id: cust._id }, company: co, date: d0, paymentTerm: { id: term._id }, lines: [{ description: 'A', qty: 1, price: 1000, tax: { id: tax._id } }] })
+  const parts = async () => (await get('proforma', p._id)).installments.map(x => [x.dueDate, x.amount, x.due]); assert.equal(p.dueDate, addDays(d0, 60)); assert.deepEqual(await parts(), [[d0, 330, 330], [addDays(d0, 10), 100, 100], [addDays(d0, 60), 670, 670]])
+  await update('proforma', p._id, { dueDate: addDays(d0, 5) }, admin); assert.deepEqual((await parts()).map(x => x[0]), [d0, addDays(d0, 5), addDays(d0, 5)]); await update('proforma', p._id, { dueDate: addDays(d0, 60) }, admin)
+  await act('proforma', p, 'approveInvoice'); await act('proforma', p, 'createInvoice'); await act('proforma', p, 'payment', { amount: 380, date: d0 }); assert.deepEqual((await parts()).map(x => x[2]), [0, 50, 670])
+  const far = addDays(d0, 40), aged = await report('agedReceivable', { from: d0, to: far, company: company._id }), row = aged.rows.filter(r => r.level === 1 && !r.sub); near(aged.totals.total, 720); assert.deepEqual(row.map(r => r.total), [50, 670]); near(aged.totals.b0, 670); near(aged.totals.b1, 50)
+  assert.ok((await search('proforma', { named: ['Overdue Invoices'], domain: { 'company.id': company._id } }, admin)).total === (addDays(d0, 10) < today() ? 1 : 0))
+
+  const grids = Object.fromEntries((await report('taxReport', { from: d0, to: far, company: company._id, taxBy: 'Tax Grid' })).rows.map(r => [r.label, r.balance])); assert.deepEqual(grids, { 1: 1000, 2: 100 })
+  const b = await mk('bill', { vendor: { id: vend._id }, company: co, date: d0, lines: [{ description: 'B', qty: 1, price: 300, tax: { id: tax._id } }] }); await act('bill', b, 'post')
+  const span = { from: d0, to: addDays(d0, 27), company: company._id }, r = await closeTaxes(span, admin), entry = await get('journalEntry', +r.open.split('/')[2]); assert.equal(entry.state, 'Draft')
+  assert.deepEqual(entry.lines.map(l => [l.account.name.slice(0, 40), l.debit, l.credit]).map(l => l.slice(1)).sort((x, y) => y[0] - x[0]), [[100, 0], [0, 30], [0, 70]].sort((x, y) => y[0] - x[0])); await act('journalEntry', entry, 'postEntry')
+  const left = (await journal('9999', company._id)); for (const code of ['1200', '2100']) near(left.filter(e => e.code === code).reduce((s, e) => s + e.debit - e.credit, 0), 0); near(left.filter(e => e.code === '2110').reduce((s, e) => s + e.credit - e.debit, 0), 70)
+  await assert.rejects(closeTaxes(span, admin), /already closes/); await act('journalEntry', entry, 'reverseEntry', {}); assert.ok(await closeTaxes(span, admin)); await assert.rejects(closeTaxes({ from: d0, to: far }, admin), /one company/)
+
+  const sales = await mk('journal', { name: 'Closing sales', code: 'CLS', type: 'Sales', company: co, active: true, creditSequence: true }), note = async () => get('proforma', +(await act('proforma', p, 'creditNote', { amount: 11, reason: 'x' })).open.split('/')[2])
+  assert.match((await note()).ref, /^RINV/); await update('journal', sales._id, { creditSequence: false }, admin); const n1 = await note(); assert.match(n1.ref, /^INV\/\d{4}\/\d{5}$/); const q = await mk('proforma', { customer: { id: cust._id }, company: co, lines: [{ description: 'C', qty: 1, price: 5 }] })
+  await act('proforma', q, 'approveInvoice'); await act('proforma', q, 'createInvoice'); assert.equal(+(await get('proforma', q._id)).invoiceNo.slice(-5), +n1.ref.slice(-5) + 1)
+
+  const g = await mk('journalGroup', { name: 'No sales', excluded: [{ id: sales._id }] }), tb = await report('trialBalance', { from: d0, to: far, company: company._id, journalGroup: g._id }); near(tb.totals.debit, tb.totals.credit); assert.ok(!tb.rows.some(x => x.code === '4000')); assert.ok(tb.rows.some(x => x.code === '5000'))
+  const one = await report('invoiceVendorBillReport', { from: far, to: far, billNo: b._id }); assert.deepEqual(one.rows.map(x => x.ref), [b.ref])
+
+  const same = { charge: null, qty: 1, price: 4 }, s = await mk('proforma', { customer: { id: cust._id }, lines: [{ ...same, similar: true }, same, { ...same, similar: true }] }); await act('proforma', s, 'groupCharges'); assert.deepEqual((await get('proforma', s._id)).lines.map(l => l.qty), [2, 1])
+
+  const eur = await mk('currency', { name: 'TSA', rate: 2, active: true }), usd = await mk('currency', { name: 'TSB', rate: 1, active: true }), charge = await mk('chargeMaster', { name: 'Tariff test', warnText: 'Ask first' }); await mk('sellTariff', { name: 'Two moneys', transportMode: 'RAIL', currency: { id: usd._id }, charges: [{ charge: { id: charge._id }, basis: 'Shipment', rate: 10, currency: { id: eur._id }, active: true }] })
+  const quote = await mk('quote', { customer: { id: cust._id }, transportMode: 'RAIL', currency: { id: usd._id }, exRate: 1 }); await act('quote', quote, 'fetchSell'); assert.equal((await get('quote', quote._id)).charges.find(c => c.charge.id === charge._id).sell, 5)
+  assert.ok((await search('chargeMaster', { named: ['Warnings'] }, admin)).rows.some(c => c._id === charge._id))
+  const map = await mk('mapping', { name: 'By hand', model: 'org' }); await act('mapping', map, 'scan', { csv: 'Name\nHand Made Org' }); const run = await create('etlRun', { mapping: { id: map._id } }, admin); await act('etlRun', run, 'executeRun'); const done = await get('etlRun', run._id); assert.equal(done.created, 1); assert.ok(done.ranOn); assert.equal(await col('etlRun').countDocuments({ 'mapping.id': map._id }), 1)
+  await assert.rejects(act('etlRun', done, 'executeRun'), /Not available/); await act('etlRun', done, 'revokeRun'); assert.equal(await col('org').countDocuments({ name: 'Hand Made Org' }), 0)
+})
+
+await ok('upgrade: carrier agents of older data become organizations, once', async () => {
+  const carrier = await col('carrier').findOne(), h = await col('house').findOne(), own = { id: 900001, name: 'Old Agency' }, orgs = () => col('org').countDocuments({ name: 'Old Agency' }), again = () => db.collection('meta').deleteOne({ _id: 'topup-10' }).then(topUp)
+  await col('carrierAgent').insertOne({ _id: own.id, name: own.name, email: 'old@agency.example', carrier: { id: carrier._id, name: carrier.name } }); await col('house').updateOne({ _id: h._id }, { $set: { carrierAgent: own } }); const sales = await create('journal', { name: 'Kept', code: 'KPT', type: 'Sales', creditSequence: false }, admin, { internal: true })
+  await again(); const o = await col('org').findOne({ name: 'Old Agency' }); assert.deepEqual(o.partyTypes, ['Carrier Agent']); assert.equal(o.freightCarrier.id, carrier._id); assert.equal((await get('house', h._id)).carrierAgent.id, o._id)
+  await again(); assert.equal(await orgs(), 1); assert.equal((await get('journal', sales._id)).creditSequence, false); assert.equal(await col('account').countDocuments({ code: '2110' }), 1); assert.equal(await col('carrierAgent').countDocuments(), 1)
 })
 
 console.log(`${n} of ${all} checks passed`); await close(); process.exit()

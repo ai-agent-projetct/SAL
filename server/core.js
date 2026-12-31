@@ -129,6 +129,22 @@ async function resolveRels(m, doc) { // take names from the database, never from
 }
 
 // ---------- derived values ----------
+const dayIn = (date, months, day) => { const [y, m] = date.split('-').map(Number), end = new Date(Date.UTC(y, m + months, 0)).getUTCDate(); return new Date(Date.UTC(y, m - 1 + months, Math.min(Math.max(1, day), end))).toISOString().slice(0, 10) }
+const termDay = (l, date) => {
+  const n = num(l.days); if (l.options === 'of the following month') return dayIn(date, 1, n); if (l.options === 'of the current month') return dayIn(date, 0, n)
+  const due = addDays(l.options === 'days after the end of the invoice month' ? dayIn(date, 0, 31) : date, n), fixed = num(l.dayOfTheMonth)
+  return fixed ? (dayIn(due, 0, fixed) < due ? dayIn(due, 1, fixed) : dayIn(due, 0, fixed)) : due
+}
+// The day on which the whole amount is due: the latest of the lines of the payment term.
+export const dueOn = (term, date) => (term?.terms || []).map(l => termDay(l, date)).sort().at(-1) ?? null
+// Shares money out over the parts of a payment schedule, the earliest part first.
+export const payParts = (parts, paid) => parts.map(p => { const x = round(Math.min(Math.max(0, paid), p.amount)); paid = round(paid - x); return { ...p, paid: x, due: round(p.amount - x) } })
+// The parts of a document with a payment term of two or more lines. The last part follows the due date of the document, which people may change.
+function partsOf(term, d) {
+  const owed = round(d.total - num(d.tdsTotal)); if (!(term?.terms?.length > 1) || !(owed > 0) || !d.dueDate) return []
+  let left = owed; const parts = term.terms.map(l => { const amount = l.dueType === 'Balance' ? left : Math.min(left, round(l.dueType === 'Percent' ? owed * num(l.value) / 100 : num(l.value))); left = round(left - amount); return { dueDate: termDay(l, d.date), amount } }).filter(p => p.amount > 0).sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+  return payParts(parts.map((p, i) => ({ ...p, dueDate: i === parts.length - 1 || p.dueDate > d.dueDate ? d.dueDate : p.dueDate })), num(d.paid))
+}
 async function roundingOf(rule, exact) {
   const r = rule && await col('cashRounding').findOne({ _id: rule.id }), p = num(r?.precision); if (!(p > 0)) return 0
   const n = exact / p; return round((r.way === 'Up' ? Math.ceil(n - 1e-9) : r.way === 'Down' ? Math.floor(n + 1e-9) : Math.round(n + 1e-9)) * p - exact)
@@ -176,6 +192,9 @@ async function compute(k, d, old) {
     d.total = round(exact + num(d.rounded)); d.paid = total(d.payments, p => p.amount)
     if (k === 'bill') d.tdsTotal = round(d.untaxed * num(d.tdsRate) / 100)
     d.due = round(d.total - d.paid - num(d.tdsTotal))
+    const term = d.paymentTerm && !/Note$/.test(d.moveType) ? await col('paymentTerm').findOne({ _id: d.paymentTerm.id }) : null
+    if (term && old && d.dueDate === old.dueDate && (d.paymentTerm.id !== old.paymentTerm?.id || (d.date !== old.date && old.dueDate === dueOn(term, old.date)))) d.dueDate = dueOn(term, d.date) ?? d.dueDate
+    d.installments = old?.booked && old.installments?.length ? payParts(old.installments, num(d.paid)) : partsOf(term, d) // a booked document keeps the schedule it was booked with
     d.baseCurrency = 'USD'; d.totalCur = !d.currency || d.currency.name === 'USD' ? d.total : round(d.total / (num(d.lines?.[0]?.exRate) || 1)) // ponytail: the rate of the first line stands for the whole document, as in the Unrealized Gain or Loss report
     if (d.gstTax) { d.igst = d.gstTax === 'IGST' ? d.taxTotal : 0; d.cgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal / 2) : 0; d.sgst = d.gstTax === 'CGST + SGST' ? round(d.taxTotal - d.cgst) : 0 }
     const [open, done] = k === 'bill' ? ['Posted', 'Paid'] : ['Invoiced', 'Paid']; if ([open, done].includes(d.state)) d.state = d.due <= 0 ? done : open // paid follows the money
@@ -217,8 +236,9 @@ async function checkTyped(k, d, old) {
   if (k === 'org' && d.name && d.name !== old?.name && await col('org').findOne({ name: { $regex: `^\\s*${esc(d.name.trim())}\\s*$`, $options: 'i' }, _id: { $ne: old?._id ?? -1 } })) throw new Fail(`An organization called ${d.name} already exists`)
   if (k === 'lockDate' && d.date > today()) throw new Fail('A lock date cannot be in the future')
   if (k === 'payment' && d.direction === 'Internal Transfer' && (!d.journal || !d.toJournal || d.journal.id === d.toJournal.id)) throw new Fail('Choose two different bank or cash journals for a transfer')
-  if (k === 'paymentTerm' && d.terms?.length && d.terms.at(-1).dueType !== 'Balance') throw new Fail('The last line of a payment term must be of the type Balance')
+  if (k === 'paymentTerm' && d.terms?.length) { if (d.terms.at(-1).dueType !== 'Balance') throw new Fail('The last line of a payment term must be of the type Balance'); if (d.terms.slice(0, -1).some(l => l.dueType === 'Balance')) throw new Fail('Only the last line of a payment term can be of the type Balance'); if (d.terms.some(l => l.dueType !== 'Balance' && !(num(l.value) > 0)) || total(d.terms, l => (l.dueType === 'Percent' ? num(l.value) : 0)) > 100) throw new Fail('Give every part a value above zero. The percentages may not add up to more than 100.') }
   if (k === 'journalEntry' && d.journal) { const j = await col('journal').findOne({ _id: d.journal.id }), types = j?.allowedTypes || [], ids = (j?.allowedAccounts || []).map(a => a.id); if (types.length || ids.length) for (const l of d.lines || []) if (l.account && !ids.includes(l.account.id) && !types.includes((await col('account').findOne({ _id: l.account.id }))?.accType)) throw new Fail(`${l.account.name} is not allowed in the journal ${j.name}`) }
+  if (k === 'etlRun' && old?.ranOn && d.mapping?.id !== old.mapping?.id) throw new Fail('This operation was executed. Create a new one for another mapping.')
   if (k === 'financeReport') sectionValues(d.sections || [], () => 0)
   if (k === 'productSpec' && d.json) try { JSON.parse(d.json) } catch { throw new Fail('The specification is not valid JSON') }
   if (k === 'tax' && d.method === 'Group') { if (!d.children?.length) throw new Fail('Choose the taxes in this group'); if (await col('tax').findOne({ _id: { $in: d.children.map(c => c.id) }, method: 'Group' })) throw new Fail('A group cannot contain another group') }
@@ -259,8 +279,13 @@ async function checkMawb(k, d, no) {
 async function makeRef(m, d) {
   if (!m.prefix) return
   const [y, mo] = (d.date || today()).split('-')
-  const pat = (typeof m.prefix === 'function' ? m.prefix(d) : m.prefix).replace('{y}', y).replace('{m}', mo)
-  const n = await nextId('ref:' + (m.key === 'bill' || d.moveType === 'Credit Note' ? pat : m.key))
+  let pat = (typeof m.prefix === 'function' ? m.prefix(d) : m.prefix).replace('{y}', y).replace('{m}', mo)
+  const type = { 'Credit Note': 'Sales', 'Debit Note': 'Purchase' }[d.moveType]; let shared = false
+  if (type) { // notes have their own numbers unless the journal says otherwise
+    const j = d.journal ? await col('journal').findOne({ _id: d.journal.id }) : await col('journal').findOne({ type, active: { $ne: false }, 'company.id': { $in: [d.company?.id, null] } }, { sort: { company: -1, _id: 1 } })
+    if (j?.creditSequence === false) { shared = true; pat = pat.slice(1) }
+  }
+  const n = await nextId('ref:' + (shared && m.key === 'proforma' ? `INV/${y}` : m.key === 'bill' || d.moveType === 'Credit Note' ? pat : m.key)) // INV/year is also the counter of the tax invoices
   d.ref = pat.replace(/\{n(\d)\}/, (_, w) => String(n).padStart(+w, '0'))
 }
 
